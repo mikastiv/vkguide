@@ -1,0 +1,24 @@
+import std;
+
+struct Input {
+    [[image(0), format(.RGBA, .F16)]] target: [image; 2]f32,
+}
+
+[[stage(.Compute), workgroup_size(16, 16)]]
+fn main(input: Input) with (dispatch: std::Dispatch, group: std::WorkGroup) {
+    let texel = dispatch.thread.id.xy;
+    let size = input.target.dimensions();
+
+    if texel.x >= size.x || texel.y >= size.y {
+        return;
+    }
+
+    let local = group.thread.id.xy;
+    let color = f32x4 { 0.0, 0.0, 0.0, 1.0 };
+    if local.x != 0 && local.y != 0 {
+        color.x = (texel.x as f32) / (size.x as f32);
+        color.y = (texel.y as f32) / (size.y as f32);
+    }
+
+    input.target[...texel] = color;
+}

@@ -87,6 +87,66 @@ pub fn main(init: std.process.Init) !void {
     const timeline_semaphore = try gfx.device.createSemaphore(&.{ .p_next = &timeline_semaphore_info }, null);
     defer gfx.device.destroySemaphore(timeline_semaphore, null);
 
+    const heap_properties = gfx.getDescriptorHeapProperties();
+
+    const compute_pipeline = try createComputePipeline(
+        &gfx,
+        @alignCast(@embedFile("shader.gradient")),
+        &.{
+            .{
+                .descriptor_set = 1,
+                .first_binding = 0,
+                .binding_count = 1,
+                .resource_mask = .{
+                    .read_write_image_ext = true,
+                },
+                .source = .heap_with_constant_offset_ext,
+                .source_data = .{
+                    .constant_offset = .{
+                        .heap_offset = 0,
+                        .heap_array_stride = 0,
+                        .sampler_heap_offset = 0,
+                        .sampler_heap_array_stride = 0,
+                    },
+                },
+            },
+        },
+    );
+    try main_deletion_queue.push(.{ .pipeline = compute_pipeline });
+
+    const resource_heap_alignment = @max(
+        heap_properties.image_descriptor_alignment,
+        heap_properties.buffer_descriptor_alignment,
+    );
+    const resource_heap: gpu.DescriptorHeap = try .init(
+        &gfx,
+        heap_properties.image_descriptor_size,
+        resource_heap_alignment,
+        heap_properties.resource_heap_alignment,
+        heap_properties.min_resource_heap_reserved_range,
+        heap_properties.max_resource_heap_size,
+    );
+    defer resource_heap.deinit(&gfx);
+
+    {
+        const resource_bytes = try resource_heap.map(&gfx);
+        defer gfx.vma.unmapMemory(resource_heap.buffer.allocation);
+
+        const image_info: vk.ImageDescriptorInfoEXT = .{
+            .p_view = &draw_image.view_info,
+            .layout = .general,
+        };
+        const resource: vk.ResourceDescriptorInfoEXT = .{
+            .type = .storage_image,
+            .data = .{ .p_image = &image_info },
+        };
+        const image_descriptor: vk.HostAddressRangeEXT = .{
+            .address = resource_bytes.ptr,
+            .size = heap_properties.image_descriptor_size,
+        };
+        try gfx.device.writeResourceDescriptorsEXT(@ptrCast(&resource), @ptrCast(&image_descriptor));
+    }
+
     var draw_extent: vk.Extent2D = .{ .width = draw_image.extent.width, .height = draw_image.extent.height };
     var frame_number: u64 = 0;
     var current_frame: u64 = 0;
@@ -133,7 +193,7 @@ pub fn main(init: std.process.Init) !void {
 
         transitionImage(cmd, draw_image.handle, .undefined, .general, .{});
 
-        drawBackground(cmd, draw_image.handle, frame_number);
+        drawBackground(cmd, compute_pipeline, resource_heap.bind_info, draw_extent);
 
         transitionImage(cmd, draw_image.handle, .general, .general, .{});
         transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{});
@@ -183,12 +243,19 @@ pub fn main(init: std.process.Init) !void {
     try gfx.device.deviceWaitIdle();
 }
 
-fn drawBackground(cmd: CommandBuffer, draw_image: vk.Image, frame_number: u64) void {
-    const flash: f32 = @abs(@sin(@as(f32, @floatFromInt(frame_number)) / 120.0));
-    const clear_value: vk.ClearColorValue = .{ .float_32 = .{ 0, 0, flash, 1 } };
-    const clear_range = vkinit.imageSubresourceRange(.{ .color = true });
+fn drawBackground(
+    cmd: CommandBuffer,
+    compute_pipeline: vk.Pipeline,
+    bind_heap_info: vk.BindHeapInfoEXT,
+    draw_extent: vk.Extent2D,
+) void {
+    cmd.bindPipeline(.compute, compute_pipeline);
 
-    cmd.clearColorImage(draw_image, .general, &clear_value, @ptrCast(&clear_range));
+    cmd.bindResourceHeapEXT(&bind_heap_info);
+
+    const width: f32 = @floatFromInt(draw_extent.width);
+    const height: f32 = @floatFromInt(draw_extent.height);
+    cmd.dispatch(@ceil(width / 16.0), @ceil(height / 16.0), 1);
 }
 
 fn createDrawImage(gfx: *const Gfx, format: vk.Format, extent: vk.Extent2D) !gpu.Image {
@@ -222,6 +289,7 @@ fn createDrawImage(gfx: *const Gfx, format: vk.Format, extent: vk.Extent2D) !gpu
     return .{
         .handle = image,
         .view = view,
+        .view_info = view_info,
         .allocation = allocation,
         .extent = draw_image_extent,
         .format = format,
@@ -304,6 +372,47 @@ fn transitionImage(
         .p_image_memory_barriers = @ptrCast(&image_barrier),
     };
     cmd.pipelineBarrier2(&dependency_info);
+}
+
+fn createComputePipeline(
+    gfx: *const Gfx,
+    shader_bytecode: []align(4) const u8,
+    mappings: []const vk.DescriptorSetAndBindingMappingEXT,
+) !vk.Pipeline {
+    const shader_info: vk.ShaderModuleCreateInfo = .{
+        .p_code = std.mem.bytesAsSlice(u32, shader_bytecode).ptr,
+        .code_size = shader_bytecode.len,
+    };
+    const shader = try gfx.device.createShaderModule(&shader_info, null);
+    defer gfx.device.destroyShaderModule(shader, null);
+
+    const mapping_info: vk.ShaderDescriptorSetAndBindingMappingInfoEXT = .{
+        .mapping_count = @intCast(mappings.len),
+        .p_mappings = mappings.ptr,
+    };
+
+    const stage_info: vk.PipelineShaderStageCreateInfo = .{
+        .p_next = if (mappings.len > 0) &mapping_info else null,
+        .stage = .{ .compute = true },
+        .module = shader,
+        .p_name = "main",
+    };
+
+    const flags: vk.PipelineCreateFlags2CreateInfo = .{
+        .flags = .{ .descriptor_heap_ext = true },
+    };
+
+    const pipeline_info: vk.ComputePipelineCreateInfo = .{
+        .p_next = &flags,
+        .stage = stage_info,
+        .base_pipeline_index = 0,
+    };
+
+    var pipeline: vk.Pipeline = .null;
+    const result = try gfx.device.createComputePipelines(.null, @ptrCast(&pipeline_info), null, @ptrCast(&pipeline));
+    assert(result == .success);
+
+    return pipeline;
 }
 
 fn beginFrame(

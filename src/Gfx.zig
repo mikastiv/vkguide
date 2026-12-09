@@ -139,3 +139,13 @@ pub fn deinit(self: *const Gfx, allocator: std.mem.Allocator, debug_mode: bool) 
     self.instance.destroyInstance(null);
     allocator.destroy(self.instance.wrapper);
 }
+
+pub fn getDescriptorHeapProperties(self: *const Gfx) vk.PhysicalDeviceDescriptorHeapPropertiesEXT {
+    var heap_properties = std.mem.zeroes(vk.PhysicalDeviceDescriptorHeapPropertiesEXT);
+    heap_properties.s_type = .physical_device_descriptor_heap_properties_ext;
+
+    var properties: vk.PhysicalDeviceProperties2 = .{ .p_next = &heap_properties, .properties = undefined };
+    self.instance.getPhysicalDeviceProperties2(self.physical_device, &properties);
+
+    return heap_properties;
+}
