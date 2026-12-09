@@ -37,6 +37,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    exe.root_module.addImport("imgui", buildImGui(b, target, optimize, sdl.artifact("SDL3")));
 
     b.installArtifact(exe);
 
@@ -52,6 +53,77 @@ pub fn build(b: *std.Build) void {
     const module_dir = createBentoModuleDir(b);
 
     addBentoShader(b, exe, module_dir, "src/shaders/gradient.bento", "shader.gradient", optimize_shaders);
+}
+
+fn buildImGui(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    sdl: *std.Build.Step.Compile,
+) *std.Build.Module {
+    const cimgui = b.dependency("cimgui", .{});
+    const imgui = b.dependency("imgui", .{});
+    const vulkan_headers = b.dependency("vulkan_headers", .{});
+
+    // cimgui.cpp expects Dear ImGui in its imgui submodule directory.
+    const wf = b.addWriteFiles();
+    const src = wf.addCopyFile(cimgui.path("cimgui.cpp"), "cimgui.cpp");
+    _ = wf.addCopyFile(cimgui.path("cimgui.h"), "cimgui.h");
+    _ = wf.addCopyDirectory(imgui.path(""), "imgui", .{ .include_extensions = &.{".h"} });
+
+    const library = b.addLibrary(.{
+        .name = "cimgui",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libcpp = true,
+        }),
+    });
+    library.root_module.addCMacro("CIMGUI_NO_EXPORT", "1");
+    library.root_module.addCMacro("IMGUI_DISABLE_OBSOLETE_FUNCTIONS", "1");
+    library.root_module.addCSourceFile(.{ .file = src });
+    library.root_module.addCSourceFiles(.{
+        .root = imgui.path(""),
+        .files = &.{
+            "imgui.cpp",
+            "imgui_demo.cpp",
+            "imgui_draw.cpp",
+            "imgui_tables.cpp",
+            "imgui_widgets.cpp",
+        },
+    });
+    library.root_module.addIncludePath(imgui.path(""));
+    library.root_module.addIncludePath(vulkan_headers.path("include"));
+    library.root_module.linkLibrary(sdl);
+    library.root_module.addCSourceFiles(.{
+        .root = imgui.path("backends"),
+        .files = &.{ "imgui_impl_sdl3.cpp", "imgui_impl_vulkan.cpp" },
+        .flags = &.{"-DIMGUI_IMPL_API=extern \"C\""},
+    });
+
+    const bindings_header = wf.add("imgui_bindings.h",
+        \\#include "cimgui.h"
+        \\#include <vulkan/vulkan.h>
+        \\#include "cimgui_impl.h"
+        \\
+    );
+    const translate = b.addTranslateC(.{
+        .root_source_file = bindings_header,
+        .target = target,
+        .optimize = optimize,
+    });
+    translate.addIncludePath(cimgui.path(""));
+    translate.addIncludePath(vulkan_headers.path("include"));
+    translate.defineCMacro("CIMGUI_DEFINE_ENUMS_AND_STRUCTS", "1");
+    translate.defineCMacro("CIMGUI_NO_EXPORT", "1");
+    translate.defineCMacro("CIMGUI_USE_SDL3", "1");
+    translate.defineCMacro("CIMGUI_USE_VULKAN", "1");
+
+    const module = translate.createModule();
+    module.linkLibrary(library);
+
+    return module;
 }
 
 fn createBentoModuleDir(b: *std.Build) std.Build.LazyPath {

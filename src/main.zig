@@ -7,6 +7,7 @@ const vkinit = @import("vkinit.zig");
 const vma = @import("vma");
 const assert = std.debug.assert;
 const gpu = @import("gpu.zig");
+const imgui = @import("imgui");
 
 const Gfx = @import("Gfx.zig");
 const Window = @import("Window.zig");
@@ -14,6 +15,7 @@ const Swapchain = @import("Swapchain.zig");
 const FrameData = @import("FrameData.zig");
 const CommandBuffer = vk.CommandBufferProxy;
 const DeletionQueue = @import("DeletionQueue.zig");
+const ImGui = @import("ImGui.zig");
 
 const debug_mode = builtin.mode == .debug;
 const frame_overlap = 2;
@@ -147,6 +149,9 @@ pub fn main(init: std.process.Init) !void {
         try gfx.device.writeResourceDescriptorsEXT(@ptrCast(&resource), @ptrCast(&image_descriptor));
     }
 
+    const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
+    defer imgui_ctx.deinit();
+
     var draw_extent: vk.Extent2D = .{ .width = draw_image.extent.width, .height = draw_image.extent.height };
     var frame_number: u64 = 0;
     var current_frame: u64 = 0;
@@ -163,6 +168,8 @@ pub fn main(init: std.process.Init) !void {
                 sdl.SDL_EVENT_WINDOW_RESTORED => stop_rendering = false,
                 else => {},
             }
+
+            _ = imgui.ImGui_ImplSDL3_ProcessEvent(@ptrCast(&event));
         }
 
         if (stop_rendering) {
@@ -180,6 +187,14 @@ pub fn main(init: std.process.Init) !void {
             &recreate_swapchain,
         ) orelse continue;
 
+        imgui.ImGui_ImplVulkan_NewFrame();
+        imgui.ImGui_ImplSDL3_NewFrame();
+        imgui.igNewFrame();
+
+        imgui.igShowDemoWindow(null);
+
+        imgui.igRender();
+
         frame_data.deletion_queue.flush(&gfx);
 
         try gfx.device.resetCommandPool(frames[current_frame].command_pool, .{});
@@ -191,24 +206,28 @@ pub fn main(init: std.process.Init) !void {
         const cmd_begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit = true } };
         try cmd.beginCommandBuffer(&cmd_begin_info);
 
-        transitionImage(cmd, draw_image.handle, .undefined, .general, .{});
+        transitionImage(cmd, draw_image.handle, .undefined, .general, .{ .memory_read = true, .memory_write = true });
 
         drawBackground(cmd, compute_pipeline, resource_heap.bind_info, draw_extent);
 
-        transitionImage(cmd, draw_image.handle, .general, .general, .{});
-        transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{});
+        transitionImage(cmd, draw_image.handle, .general, .general, .{ .memory_read = true });
+        transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{ .memory_write = true });
 
         copyImageToImage(cmd, draw_image.handle, swapchain.images[image_index], draw_extent, swapchain.extent);
 
-        transitionImage(cmd, swapchain.images[image_index], .general, .present_src_khr, .{ .dst_access_mask = .{} });
+        transitionImage(cmd, swapchain.images[image_index], .general, .general, .{ .memory_read = true, .memory_write = true });
+
+        renderImGui(cmd, swapchain.image_views[image_index], swapchain.extent);
+
+        transitionImage(cmd, swapchain.images[image_index], .general, .present_src_khr, .{});
 
         try cmd.endCommandBuffer();
 
         const cmd_info = vkinit.commandBufferSubmitInfo(cmd.handle);
-        const wait_info = vkinit.semaphoreSubmitInfo(frame_data.swapchain_semaphore, .{ .color_attachment_output = true }, 0);
+        const wait_info = vkinit.semaphoreSubmitInfo(frame_data.swapchain_semaphore, .{ .all_commands = true }, 0);
         const signal_infos = [_]vk.SemaphoreSubmitInfo{
-            vkinit.semaphoreSubmitInfo(render_semaphores[image_index], .{ .all_graphics = true }, 0),
-            vkinit.semaphoreSubmitInfo(timeline_semaphore, .{ .all_graphics = true }, next_signal_value),
+            vkinit.semaphoreSubmitInfo(render_semaphores[image_index], .{ .all_commands = true }, 0),
+            vkinit.semaphoreSubmitInfo(timeline_semaphore, .{ .all_commands = true }, next_signal_value),
         };
 
         const submit = vkinit.submitInfo(&cmd_info, &wait_info, &signal_infos);
@@ -230,7 +249,7 @@ pub fn main(init: std.process.Init) !void {
             switch (err) {
                 error.OutOfDateKHR => {
                     recreate_swapchain = true;
-                    return;
+                    break;
                 },
                 else => return err,
             };
@@ -241,6 +260,33 @@ pub fn main(init: std.process.Init) !void {
     }
 
     try gfx.device.deviceWaitIdle();
+}
+
+fn renderImGui(cmd: CommandBuffer, image_view: vk.ImageView, extent: vk.Extent2D) void {
+    const color_attachment: vk.RenderingAttachmentInfo = .{
+        .image_view = image_view,
+        .image_layout = .general,
+        .resolve_mode = .{},
+        .resolve_image_layout = .undefined,
+        .load_op = .load,
+        .store_op = .store,
+        .clear_value = std.mem.zeroes(vk.ClearValue),
+    };
+
+    cmd.beginRendering(&.{
+        .render_area = .{
+            .offset = .{ .x = 0, .y = 0 },
+            .extent = extent,
+        },
+        .layer_count = 1,
+        .view_mask = 0,
+        .color_attachment_count = 1,
+        .p_color_attachments = @ptrCast(&color_attachment),
+    });
+
+    imgui.ImGui_ImplVulkan_RenderDrawData(imgui.igGetDrawData(), @ptrCast(cmd.handle), null);
+
+    cmd.endRendering();
 }
 
 fn drawBackground(
@@ -344,9 +390,7 @@ fn transitionImage(
     image: vk.Image,
     current_layout: vk.ImageLayout,
     new_layout: vk.ImageLayout,
-    options: struct {
-        dst_access_mask: vk.AccessFlags2 = .{ .memory_write = true, .memory_read = true },
-    },
+    dst_stage_mask: vk.AccessFlags2,
 ) void {
     const is_depth = new_layout == .depth_attachment_optimal;
     const aspect_mask: vk.ImageAspectFlags = .{
@@ -358,7 +402,7 @@ fn transitionImage(
         .src_stage_mask = .{ .all_commands = true },
         .src_access_mask = .{ .memory_write = true },
         .dst_stage_mask = .{ .all_commands = true },
-        .dst_access_mask = options.dst_access_mask,
+        .dst_access_mask = dst_stage_mask,
         .old_layout = current_layout,
         .new_layout = new_layout,
         .image = image,

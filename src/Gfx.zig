@@ -149,3 +149,8 @@ pub fn getDescriptorHeapProperties(self: *const Gfx) vk.PhysicalDeviceDescriptor
 
     return heap_properties;
 }
+
+pub fn getApiVersion(self: *const Gfx) u32 {
+    const properties = self.instance.getPhysicalDeviceProperties(self.physical_device);
+    return properties.api_version;
+}

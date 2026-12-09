@@ -6,7 +6,7 @@ const assert = std.debug.assert;
 
 const Window = @This();
 
-handle: ?*sdl.SDL_Window,
+handle: *sdl.SDL_Window,
 width: u32,
 height: u32,
 

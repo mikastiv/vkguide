@@ -16,6 +16,18 @@
             .url = "git+https://github.com/allyourcodebase/SDL#c96b7ae3985139cbe1298dd405ae1d145640ab05",
             .hash = "sdl-1.0.3+3.4.16-i4QD0VwGqgDmmhfOmpwPL3MnU2bKAwYkLxFO3NvpBw4w",
         },
+        .cimgui = .{
+            .url = "git+https://github.com/cimgui/cimgui.git#2a6a93fccd10f275ee9206167dc9698f6f00fac1",
+            .hash = "N-V-__8AAA14OwAnjBemy4fwO1a3Zbixy5gSLW2fyME4iPJn",
+        },
+        .imgui = .{
+            .url = "git+https://github.com/ocornut/imgui.git#6d32174508fb8c518e7a832cc1d571fadd5cba76",
+            .hash = "N-V-__8AAABNfgAveo3TDvPoPB2HfR_N0-Vt_9MuIJP-L5-k",
+        },
+        .vulkan_headers = .{
+            .url = "git+https://github.com/KhronosGroup/Vulkan-Headers#f6a6f7ab165cedbfa2a7d0c93fe27a2d01ce09c8",
+            .hash = "N-V-__8AAC1ZbAIG2kVq3iPpAWaOlDTQ3MOyOyQQR0o_-9ez",
+        },
     },
     .paths = .{
         "build.zig",
