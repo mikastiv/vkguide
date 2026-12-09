@@ -1,3 +1,4 @@
+const std = @import("std");
 const vk = @import("vulkan");
 
 pub fn imageSubresourceRange(aspect_flags: vk.ImageAspectFlags) vk.ImageSubresourceRange {
@@ -40,14 +41,14 @@ pub fn commandBufferSubmitInfo(cmd: vk.CommandBuffer) vk.CommandBufferSubmitInfo
 
 pub fn submitInfo(
     cmd: *const vk.CommandBufferSubmitInfo,
-    wait_semaphore: *const vk.SemaphoreSubmitInfo,
+    wait_semaphores: []const vk.SemaphoreSubmitInfo,
     signal_semaphores: []const vk.SemaphoreSubmitInfo,
 ) vk.SubmitInfo2 {
     return .{
-        .wait_semaphore_info_count = 1,
-        .p_wait_semaphore_infos = @ptrCast(wait_semaphore),
         .command_buffer_info_count = 1,
         .p_command_buffer_infos = @ptrCast(cmd),
+        .wait_semaphore_info_count = @intCast(wait_semaphores.len),
+        .p_wait_semaphore_infos = wait_semaphores.ptr,
         .signal_semaphore_info_count = @intCast(signal_semaphores.len),
         .p_signal_semaphore_infos = signal_semaphores.ptr,
     };
@@ -94,5 +95,29 @@ pub fn imageViewCreateInfo(
             .base_array_layer = 0,
             .layer_count = 1,
         },
+    };
+}
+
+pub fn renderingAttachmentInfo(
+    view: vk.ImageView,
+    layout: vk.ImageLayout,
+    clear: ?vk.ClearValue,
+) vk.RenderingAttachmentInfo {
+    return .{
+        .image_view = view,
+        .image_layout = layout,
+        .resolve_mode = .{},
+        .resolve_image_layout = .undefined,
+        .load_op = if (clear) |_| .clear else .load,
+        .store_op = .store,
+        .clear_value = if (clear) |c| c else std.mem.zeroes(vk.ClearValue),
+    };
+}
+
+pub fn commandBufferAllocateInfo(pool: vk.CommandPool) vk.CommandBufferAllocateInfo {
+    return .{
+        .command_buffer_count = 1,
+        .command_pool = pool,
+        .level = .primary,
     };
 }

@@ -16,6 +16,7 @@ const FrameData = @import("FrameData.zig");
 const CommandBuffer = vk.CommandBufferProxy;
 const DeletionQueue = @import("DeletionQueue.zig");
 const ImGui = @import("ImGui.zig");
+const ImmediateContext = @import("ImmediateContext.zig");
 
 const debug_mode = builtin.mode == .debug;
 const frame_overlap = 2;
@@ -217,7 +218,7 @@ pub fn main(init: std.process.Init) !void {
 
         transitionImage(cmd, swapchain.images[image_index], .general, .general, .{ .memory_read = true, .memory_write = true });
 
-        renderImGui(cmd, swapchain.image_views[image_index], swapchain.extent);
+        drawImGui(cmd, swapchain.image_views[image_index], swapchain.extent);
 
         transitionImage(cmd, swapchain.images[image_index], .general, .present_src_khr, .{});
 
@@ -230,7 +231,7 @@ pub fn main(init: std.process.Init) !void {
             vkinit.semaphoreSubmitInfo(timeline_semaphore, .{ .all_commands = true }, next_signal_value),
         };
 
-        const submit = vkinit.submitInfo(&cmd_info, &wait_info, &signal_infos);
+        const submit = vkinit.submitInfo(&cmd_info, @ptrCast(&wait_info), &signal_infos);
         try gfx.gfx_queue.submit2(@ptrCast(&submit), .null);
 
         current_frame = (current_frame + 1) % frame_overlap;
@@ -262,16 +263,8 @@ pub fn main(init: std.process.Init) !void {
     try gfx.device.deviceWaitIdle();
 }
 
-fn renderImGui(cmd: CommandBuffer, image_view: vk.ImageView, extent: vk.Extent2D) void {
-    const color_attachment: vk.RenderingAttachmentInfo = .{
-        .image_view = image_view,
-        .image_layout = .general,
-        .resolve_mode = .{},
-        .resolve_image_layout = .undefined,
-        .load_op = .load,
-        .store_op = .store,
-        .clear_value = std.mem.zeroes(vk.ClearValue),
-    };
+fn drawImGui(cmd: CommandBuffer, image_view: vk.ImageView, extent: vk.Extent2D) void {
+    const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
 
     cmd.beginRendering(&.{
         .render_area = .{

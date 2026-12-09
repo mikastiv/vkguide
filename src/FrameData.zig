@@ -1,5 +1,6 @@
 const std = @import("std");
 const vk = @import("vulkan");
+const vkinit = @import("vkinit.zig");
 
 const FrameData = @This();
 const CommandBuffer = vk.CommandBufferProxy;
@@ -18,11 +19,7 @@ pub fn init(gpa: std.mem.Allocator, gfx: *const Gfx) !FrameData {
     const command_pool = try gfx.device.createCommandPool(&command_pool_info, null);
     errdefer gfx.device.destroyCommandPool(command_pool, null);
 
-    const command_buffer_info: vk.CommandBufferAllocateInfo = .{
-        .command_buffer_count = 1,
-        .command_pool = command_pool,
-        .level = .primary,
-    };
+    const command_buffer_info = vkinit.commandBufferAllocateInfo(command_pool);
     var command_buffer: vk.CommandBuffer = undefined;
     try gfx.device.allocateCommandBuffers(&command_buffer_info, @ptrCast(&command_buffer));
 
