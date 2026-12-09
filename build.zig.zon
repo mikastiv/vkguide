@@ -1,0 +1,25 @@
+.{
+    .name = .vkguide,
+    .version = "0.1.0",
+    .fingerprint = 0x7c5bf5de064be1c0,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .vk_kickstart = .{
+            .url = "git+https://github.com/mikastiv/vk-kickstart#ff804b0fe89fba18afd0d510d4a27ef570885874",
+            .hash = "vk_kickstart-0.1.0-YDdE9HNKAQB67rH6p_MqSPWAalii_-H6klxkHqHWFN_K",
+        },
+        .vma_zig = .{
+            .url = "git+https://codeberg.org/mikastiv/vma-zig#e0d8729e544ffd3059b029880cbcacbb5772286c",
+            .hash = "vma_zig-0.1.0-AoJBtjHrAAAsNVTVk0O7XKhSr3KDA-OSO5NJmyIJqXpX",
+        },
+        .sdl = .{
+            .url = "git+https://github.com/allyourcodebase/SDL#c96b7ae3985139cbe1298dd405ae1d145640ab05",
+            .hash = "sdl-1.0.3+3.4.16-i4QD0VwGqgDmmhfOmpwPL3MnU2bKAwYkLxFO3NvpBw4w",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}
