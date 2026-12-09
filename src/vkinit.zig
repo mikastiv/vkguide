@@ -1,12 +1,12 @@
 const vk = @import("vulkan");
 
-pub fn imageSubresourceRange(aspect_mask: vk.ImageAspectFlags) vk.ImageSubresourceRange {
+pub fn imageSubresourceRange(aspect_flags: vk.ImageAspectFlags) vk.ImageSubresourceRange {
     return .{
-        .aspect_mask = aspect_mask,
-        .level_count = vk.REMAINING_MIP_LEVELS,
-        .layer_count = vk.REMAINING_ARRAY_LAYERS,
-        .base_array_layer = 0,
+        .aspect_mask = aspect_flags,
         .base_mip_level = 0,
+        .level_count = vk.REMAINING_MIP_LEVELS,
+        .base_array_layer = 0,
+        .layer_count = vk.REMAINING_ARRAY_LAYERS,
     };
 }
 
@@ -50,5 +50,49 @@ pub fn submitInfo(
         .p_command_buffer_infos = @ptrCast(cmd),
         .signal_semaphore_info_count = @intCast(signal_semaphores.len),
         .p_signal_semaphore_infos = signal_semaphores.ptr,
+    };
+}
+
+pub fn imageCreateInfo(
+    format: vk.Format,
+    usage: vk.ImageUsageFlags,
+    extent: vk.Extent3D,
+) vk.ImageCreateInfo {
+    return .{
+        .image_type = .@"2d",
+        .format = format,
+        .extent = extent,
+        .mip_levels = 1,
+        .array_layers = 1,
+        .samples = .{ .@"1" = true },
+        .tiling = .optimal,
+        .usage = usage,
+        .sharing_mode = .exclusive,
+        .initial_layout = .undefined,
+    };
+}
+
+pub fn imageViewCreateInfo(
+    image: vk.Image,
+    format: vk.Format,
+    aspect_flags: vk.ImageAspectFlags,
+) vk.ImageViewCreateInfo {
+    return .{
+        .image = image,
+        .view_type = .@"2d",
+        .format = format,
+        .components = .{
+            .r = .identity,
+            .g = .identity,
+            .b = .identity,
+            .a = .identity,
+        },
+        .subresource_range = .{
+            .aspect_mask = aspect_flags,
+            .base_mip_level = 0,
+            .level_count = 1,
+            .base_array_layer = 0,
+            .layer_count = 1,
+        },
     };
 }

@@ -4,13 +4,16 @@ const log = @import("log.zig");
 const builtin = @import("builtin");
 const vk = @import("vulkan");
 const vkinit = @import("vkinit.zig");
+const vma = @import("vma");
 const assert = std.debug.assert;
+const gpu = @import("gpu.zig");
 
 const Gfx = @import("Gfx.zig");
 const Window = @import("Window.zig");
 const Swapchain = @import("Swapchain.zig");
 const FrameData = @import("FrameData.zig");
 const CommandBuffer = vk.CommandBufferProxy;
+const DeletionQueue = @import("DeletionQueue.zig");
 
 const debug_mode = builtin.mode == .debug;
 const frame_overlap = 2;
@@ -49,12 +52,19 @@ pub fn main(init: std.process.Init) !void {
     );
     defer swapchain.deinit(gpa, gfx.device);
 
-    const frames: [frame_overlap]FrameData = .{
-        try FrameData.init(&gfx),
-        try FrameData.init(&gfx),
+    var main_deletion_queue: DeletionQueue = .init(gpa);
+    defer main_deletion_queue.deinit();
+    defer main_deletion_queue.flush(&gfx);
+
+    const draw_image = try createDrawImage(&gfx, .r16g16b16a16_sfloat, swapchain.extent);
+    try main_deletion_queue.push(.{ .gpu_image = draw_image });
+
+    var frames: [frame_overlap]FrameData = .{
+        try .init(gpa, &gfx),
+        try .init(gpa, &gfx),
     };
     defer {
-        for (&frames) |frame| {
+        for (&frames) |*frame| {
             frame.deinit(&gfx);
         }
     }
@@ -77,6 +87,7 @@ pub fn main(init: std.process.Init) !void {
     const timeline_semaphore = try gfx.device.createSemaphore(&.{ .p_next = &timeline_semaphore_info }, null);
     defer gfx.device.destroySemaphore(timeline_semaphore, null);
 
+    var draw_extent: vk.Extent2D = .{ .width = draw_image.extent.width, .height = draw_image.extent.height };
     var frame_number: u64 = 0;
     var current_frame: u64 = 0;
     var next_signal_value: u64 = frame_overlap + 1;
@@ -109,18 +120,25 @@ pub fn main(init: std.process.Init) !void {
             &recreate_swapchain,
         ) orelse continue;
 
+        frame_data.deletion_queue.flush(&gfx);
+
         try gfx.device.resetCommandPool(frames[current_frame].command_pool, .{});
         const cmd = frames[current_frame].command_buffer;
+
+        draw_extent.width = draw_image.extent.width;
+        draw_extent.height = draw_image.extent.height;
 
         const cmd_begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit = true } };
         try cmd.beginCommandBuffer(&cmd_begin_info);
 
-        transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{});
-        const flash: f32 = @abs(@sin(@as(f32, @floatFromInt(frame_number)) / 120.0));
-        const clear_value: vk.ClearColorValue = .{ .float_32 = .{ 0, 0, flash, 1 } };
-        const clear_range = vkinit.imageSubresourceRange(.{ .color = true });
+        transitionImage(cmd, draw_image.handle, .undefined, .general, .{});
 
-        cmd.clearColorImage(swapchain.images[image_index], .general, &clear_value, @ptrCast(&clear_range));
+        drawBackground(cmd, draw_image.handle, frame_number);
+
+        transitionImage(cmd, draw_image.handle, .general, .general, .{});
+        transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{});
+
+        copyImageToImage(cmd, draw_image.handle, swapchain.images[image_index], draw_extent, swapchain.extent);
 
         transitionImage(cmd, swapchain.images[image_index], .general, .present_src_khr, .{ .dst_access_mask = .{} });
 
@@ -163,6 +181,94 @@ pub fn main(init: std.process.Init) !void {
     }
 
     try gfx.device.deviceWaitIdle();
+}
+
+fn drawBackground(cmd: CommandBuffer, draw_image: vk.Image, frame_number: u64) void {
+    const flash: f32 = @abs(@sin(@as(f32, @floatFromInt(frame_number)) / 120.0));
+    const clear_value: vk.ClearColorValue = .{ .float_32 = .{ 0, 0, flash, 1 } };
+    const clear_range = vkinit.imageSubresourceRange(.{ .color = true });
+
+    cmd.clearColorImage(draw_image, .general, &clear_value, @ptrCast(&clear_range));
+}
+
+fn createDrawImage(gfx: *const Gfx, format: vk.Format, extent: vk.Extent2D) !gpu.Image {
+    const draw_image_extent: vk.Extent3D = .{
+        .width = extent.width,
+        .height = extent.height,
+        .depth = 1,
+    };
+
+    const usage: vk.ImageUsageFlags = .{
+        .transfer_src = true,
+        .transfer_dst = true,
+        .storage = true,
+        .color_attachment = true,
+    };
+    const image_info = vkinit.imageCreateInfo(format, usage, draw_image_extent);
+
+    const alloc_info: vma.AllocationCreateInfo = .{
+        .usage = .auto,
+        .required_flags = .{ .device_local = true },
+        .memory_type_bits = 0,
+        .priority = 0,
+        .min_alignment = 0,
+    };
+    const image, const allocation = try gfx.vma.createImage(&image_info, &alloc_info, null);
+    errdefer gfx.vma.destroyImage(image, allocation);
+
+    const view_info = vkinit.imageViewCreateInfo(image, format, .{ .color = true });
+    const view = try gfx.device.createImageView(&view_info, null);
+
+    return .{
+        .handle = image,
+        .view = view,
+        .allocation = allocation,
+        .extent = draw_image_extent,
+        .format = format,
+    };
+}
+
+fn copyImageToImage(
+    cmd: CommandBuffer,
+    src: vk.Image,
+    dst: vk.Image,
+    src_size: vk.Extent2D,
+    dst_size: vk.Extent2D,
+) void {
+    const blit_region: vk.ImageBlit2 = .{
+        .src_subresource = .{
+            .aspect_mask = .{ .color = true },
+            .base_array_layer = 0,
+            .layer_count = 1,
+            .mip_level = 0,
+        },
+        .src_offsets = .{
+            .{ .x = 0, .y = 0, .z = 0 },
+            .{ .x = @intCast(src_size.width), .y = @intCast(src_size.height), .z = 1 },
+        },
+        .dst_subresource = .{
+            .aspect_mask = .{ .color = true },
+            .base_array_layer = 0,
+            .layer_count = 1,
+            .mip_level = 0,
+        },
+        .dst_offsets = .{
+            .{ .x = 0, .y = 0, .z = 0 },
+            .{ .x = @intCast(dst_size.width), .y = @intCast(dst_size.height), .z = 1 },
+        },
+    };
+
+    const blit_info: vk.BlitImageInfo2 = .{
+        .src_image = src,
+        .src_image_layout = .general,
+        .dst_image = dst,
+        .dst_image_layout = .general,
+        .region_count = 1,
+        .p_regions = @ptrCast(&blit_region),
+        .filter = .linear,
+    };
+
+    cmd.blitImage2(&blit_info);
 }
 
 fn transitionImage(

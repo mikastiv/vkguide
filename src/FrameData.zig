@@ -4,12 +4,14 @@ const vk = @import("vulkan");
 const FrameData = @This();
 const CommandBuffer = vk.CommandBufferProxy;
 const Gfx = @import("Gfx.zig");
+const DeletionQueue = @import("DeletionQueue.zig");
 
 command_pool: vk.CommandPool,
 command_buffer: CommandBuffer,
 swapchain_semaphore: vk.Semaphore,
+deletion_queue: DeletionQueue,
 
-pub fn init(gfx: *const Gfx) !FrameData {
+pub fn init(gpa: std.mem.Allocator, gfx: *const Gfx) !FrameData {
     const command_pool_info: vk.CommandPoolCreateInfo = .{
         .queue_family_index = gfx.graphics_queue_family_index,
     };
@@ -33,10 +35,13 @@ pub fn init(gfx: *const Gfx) !FrameData {
         .command_pool = command_pool,
         .command_buffer = cmd,
         .swapchain_semaphore = swapchain_semaphore,
+        .deletion_queue = .init(gpa),
     };
 }
 
-pub fn deinit(self: *const FrameData, gfx: *const Gfx) void {
+pub fn deinit(self: *FrameData, gfx: *const Gfx) void {
+    self.deletion_queue.flush(gfx);
+    self.deletion_queue.deinit();
     gfx.device.destroyCommandPool(self.command_pool, null);
     gfx.device.destroySemaphore(self.swapchain_semaphore, null);
 }
