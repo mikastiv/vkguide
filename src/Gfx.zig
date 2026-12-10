@@ -67,7 +67,9 @@ pub fn init(allocator: std.mem.Allocator, window: *const Window, debug_mode: boo
             vk.device_extensions.khr_shader_untyped_pointers.name,
             vk.device_extensions.khr_unified_image_layouts.name,
         },
-        .required_features = .{},
+        .required_features = .{
+            .shader_int_64 = .true,
+        },
         .required_features_11 = .{},
         .required_features_12 = .{
             .timeline_semaphore = .true,

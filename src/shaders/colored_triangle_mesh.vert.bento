@@ -1,0 +1,37 @@
+import std;
+
+[[layout(.Scalar)]]
+struct Vertex {
+	position: f32x3,
+	normal: f32x3,
+	uv: f32x2,
+	color: f32x4,
+}
+
+[[layout(.Scalar)]]
+struct PushConstants {
+	world_matrix: f32x4x4,
+	vertex_buffer: u64,
+}
+
+struct Input {
+	[[immediate(0)]] push: PushConstants,
+	[[storage(0)]] vertices: [array;_]Vertex,
+}
+
+struct Output {
+	[[position]] position: f32x4,
+	[[location(0)]] color: f32x3,
+	[[location(1)]] uv: f32x2,
+}
+
+[[stage(.Vertex)]]
+fn main(input: Input) -> Output with (v: std::Vertex) {
+	let vertex = input.vertices[v.index];
+
+	return {
+		input.push.world_matrix * vertex.position.xyz1,
+		vertex.color.xyz,
+		vertex.uv,
+	};
+}

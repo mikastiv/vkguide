@@ -1,4 +1,5 @@
 const std = @import("std");
+const assert = std.debug.assert;
 const vk = @import("vulkan");
 const vkinit = @import("vkinit.zig");
 
@@ -47,6 +48,7 @@ pub fn submit(self: *const ImmediateContext, gfx: *const Gfx, ctx: anytype) !voi
     const cmd = self.command_buffer;
     const cmd_begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit = true } };
     try cmd.beginCommandBuffer(&cmd_begin_info);
+
     ctx.record(cmd);
 
     try cmd.endCommandBuffer();
@@ -55,5 +57,6 @@ pub fn submit(self: *const ImmediateContext, gfx: *const Gfx, ctx: anytype) !voi
     const submit_info = vkinit.submitInfo(&cmd_info, &.{}, &.{});
 
     try gfx.gfx_queue.submit2(@ptrCast(&submit_info), self.fence);
-    try gfx.device.waitForFences(@ptrCast(&self.fence), .true, std.math.maxInt(u64));
+    const result = try gfx.device.waitForFences(@ptrCast(&self.fence), .true, std.math.maxInt(u64));
+    assert(result == .success);
 }

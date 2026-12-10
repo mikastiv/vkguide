@@ -5,7 +5,19 @@ const math = @import("math.zig");
 const assert = std.debug.assert;
 
 const Gfx = @import("Gfx.zig");
+const ImmediateContext = @import("ImmediateContext.zig");
+const CommandBuffer = vk.CommandBufferProxy;
+const Vec2 = math.Vec2;
+const Vec3 = math.Vec3;
 const Vec4 = math.Vec4;
+const Mat4 = math.Mat4;
+
+pub const Vertex = extern struct {
+    position: Vec3,
+    normal: Vec3,
+    uv: Vec2,
+    color: Vec4,
+};
 
 pub const Image = struct {
     handle: vk.Image,
@@ -23,6 +35,16 @@ pub const ComputePushConstants = extern struct {
     data4: Vec4,
 };
 
+pub const DrawPushConstants = extern struct {
+    world_matrix: Mat4,
+    vertex_buffer: vk.DeviceAddress,
+};
+
+pub const MeshBuffers = struct {
+    vertex_buffer: Buffer,
+    index_buffer: Buffer,
+};
+
 pub const ComputeEffect = struct {
     name: [:0]const u8,
     pipeline: vk.Pipeline,
@@ -33,6 +55,7 @@ pub const Buffer = struct {
     handle: vk.Buffer,
     allocation: vma.Allocation,
     device_address: vk.DeviceAddress,
+    size: vk.DeviceSize,
 
     pub const empty: Buffer = .{
         .handle = .null,
@@ -73,15 +96,21 @@ pub const Buffer = struct {
             .handle = buffer,
             .allocation = allocation,
             .device_address = device_address,
+            .size = size,
         };
     }
 
-    pub fn mapCopyData(self: *const Buffer, gfx: *const Gfx, data: []const u8) !void {
-        const raw_ptr = try gfx.vma.mapMemory(self.allocation);
+    pub fn deinit(self: *const Buffer, gfx: *const Gfx) void {
+        gfx.vma.destroyBuffer(self.handle, self.allocation);
+    }
+
+    pub fn mapCopyData(self: *const Buffer, gfx: *const Gfx, data: []const u8, offset: vk.DeviceSize) !void {
+        const ptr: [*]u8 = @ptrCast(try gfx.vma.mapMemory(self.allocation));
         defer gfx.vma.unmapMemory(self.allocation);
 
-        const ptr: [*]u8 = @ptrCast(@alignCast(raw_ptr));
-        @memcpy(ptr, data);
+        const slice = ptr[offset..][0..self.size];
+
+        @memcpy(slice[0..data.len], data);
     }
 };
 
@@ -100,16 +129,11 @@ pub const DescriptorHeap = struct {
     ) !DescriptorHeap {
         const reserved_offset = std.mem.alignForward(vk.DeviceSize, data_size, descriptor_alignment);
         const size = reserved_offset + reserved_size;
+
         if (size > max_size) return error.DescriptorHeapTooLarge;
 
-        const buffer: Buffer = try .init(
-            gfx,
-            size,
-            heap_alignment,
-            .{ .descriptor_heap_ext = true, .shader_device_address = true },
-            .auto,
-            true,
-        );
+        const usage: vk.BufferUsageFlags = .{ .descriptor_heap_ext = true, .shader_device_address = true };
+        const buffer: Buffer = try .init(gfx, size, heap_alignment, usage, .auto, true);
 
         return .{
             .buffer = buffer,
@@ -181,6 +205,69 @@ pub const DescriptorHeap = struct {
         try gfx.device.writeResourceDescriptorsEXT(@ptrCast(&resource), @ptrCast(&image_descriptor));
     }
 };
+
+pub fn uploadMesh(
+    gfx: *const Gfx,
+    immediate: *const ImmediateContext,
+    vertices: []const Vertex,
+    indices: []const u32,
+) !MeshBuffers {
+    const vertex_buffer_size = vertices.len * @sizeOf(Vertex);
+    const index_buffer_size = indices.len * @sizeOf(u32);
+
+    const vertex_usage: vk.BufferUsageFlags = .{ .storage_buffer = true, .transfer_dst = true, .shader_device_address = true };
+    const vertex_buffer: Buffer = try .init(gfx, vertex_buffer_size, 0, vertex_usage, .auto, false);
+    errdefer vertex_buffer.deinit(gfx);
+
+    const index_usage: vk.BufferUsageFlags = .{ .index_buffer = true, .transfer_dst = true };
+    const index_buffer: Buffer = try .init(gfx, index_buffer_size, 0, index_usage, .auto, false);
+    errdefer index_buffer.deinit(gfx);
+
+    const staging: Buffer = try .init(gfx, index_buffer_size + vertex_buffer_size, 0, .{ .transfer_src = true }, .auto, true);
+    defer staging.deinit(gfx);
+
+    try staging.mapCopyData(gfx, std.mem.sliceAsBytes(vertices), 0);
+    try staging.mapCopyData(gfx, std.mem.sliceAsBytes(indices), vertex_buffer_size);
+
+    const ctx: struct {
+        staging: vk.Buffer,
+        vertex_buffer: vk.Buffer,
+        vertex_buffer_size: vk.DeviceSize,
+        index_buffer: vk.Buffer,
+        index_buffer_size: vk.DeviceSize,
+
+        pub fn record(ctx: @This(), cmd: CommandBuffer) void {
+            const vertex_copy: vk.BufferCopy = .{
+                .src_offset = 0,
+                .dst_offset = 0,
+                .size = ctx.vertex_buffer_size,
+            };
+
+            cmd.copyBuffer(ctx.staging, ctx.vertex_buffer, @ptrCast(&vertex_copy));
+
+            const index_copy: vk.BufferCopy = .{
+                .src_offset = ctx.vertex_buffer_size,
+                .dst_offset = 0,
+                .size = ctx.index_buffer_size,
+            };
+
+            cmd.copyBuffer(ctx.staging, ctx.index_buffer, @ptrCast(&index_copy));
+        }
+    } = .{
+        .staging = staging.handle,
+        .vertex_buffer = vertex_buffer.handle,
+        .vertex_buffer_size = vertex_buffer_size,
+        .index_buffer = index_buffer.handle,
+        .index_buffer_size = index_buffer_size,
+    };
+
+    try immediate.submit(gfx, ctx);
+
+    return .{
+        .index_buffer = index_buffer,
+        .vertex_buffer = vertex_buffer,
+    };
+}
 
 pub fn createComputePipeline(
     gfx: *const Gfx,

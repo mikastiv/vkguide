@@ -13,6 +13,7 @@ pub const Entry = union(enum) {
     gpu_image: gpu.Image,
     pipeline: vk.Pipeline,
     descriptor_pool: vk.DescriptorPool,
+    gpu_buffer: gpu.Buffer,
 };
 
 gpa: std.mem.Allocator,
@@ -44,6 +45,7 @@ pub fn flush(self: *DeletionQueue, gfx: *const Gfx) void {
             },
             .pipeline => |pipeline| gfx.device.destroyPipeline(pipeline, null),
             .descriptor_pool => |pool| gfx.device.destroyDescriptorPool(pool, null),
+            .gpu_buffer => |buffer| gfx.vma.destroyBuffer(buffer.handle, buffer.allocation),
         }
     }
 

@@ -128,10 +128,10 @@ pub fn main(init: std.process.Init) !void {
     compute_data.data1 = .{ 0.1, 0.2, 0.4, 0.97 };
     try background_effects.append(static_allocator, .{ .name = "sky", .pipeline = sky_pipeline, .data = compute_data });
 
-    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, heap_properties.image_descriptor_size, &heap_properties);
-    defer resource_heap.deinit(&gfx);
+    const compute_resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, heap_properties.image_descriptor_size, &heap_properties);
+    defer compute_resource_heap.deinit(&gfx);
 
-    try resource_heap.writeImage(
+    try compute_resource_heap.writeImage(
         &gfx,
         &draw_image.view_info,
         .general,
@@ -154,6 +154,50 @@ pub fn main(init: std.process.Init) !void {
         .fragment_mappings = &.{},
     });
     try main_deletion_queue.push(.{ .pipeline = triangle_pipeline });
+
+    const vertex_mapping: vk.DescriptorSetAndBindingMappingEXT = .{
+        .descriptor_set = 0,
+        .first_binding = 0,
+        .binding_count = 1,
+        .resource_mask = .{
+            .read_write_storage_buffer_ext = true,
+        },
+        .source = .push_address_ext,
+        .source_data = .{
+            .push_address_offset = @offsetOf(gpu.DrawPushConstants, "vertex_buffer"),
+        },
+    };
+    const mesh_pipeline = try gpu.createGraphicsPipeline(&gfx, .{
+        .vertex_shader = @alignCast(@embedFile("shader.colored_triangle_mesh.vert")),
+        .fragment_shader = @alignCast(@embedFile("shader.colored_triangle.frag")),
+        .topology = .triangle_list,
+        .mode = .fill,
+        .cull_mode = .{ .back = true },
+        .front_face = .clockwise,
+        .format = draw_image.format,
+        .depth_format = .undefined,
+        .vertex_mappings = &.{vertex_mapping},
+        .fragment_mappings = &.{},
+    });
+    try main_deletion_queue.push(.{ .pipeline = mesh_pipeline });
+
+    const imm: ImmediateContext = try .init(&gfx, gfx.graphics_queue_family_index);
+    defer imm.deinit(&gfx);
+
+    const rect_vertices: [4]gpu.Vertex = .{
+        .{ .position = .{ 0.5, -0.5, 0 }, .normal = @splat(0), .uv = @splat(0), .color = .{ 0, 0, 0, 1 } },
+        .{ .position = .{ 0.5, 0.5, 0 }, .normal = @splat(0), .uv = @splat(0), .color = .{ 0.5, 0.5, 0.5, 1 } },
+        .{ .position = .{ -0.5, -0.5, 0 }, .normal = @splat(0), .uv = @splat(0), .color = .{ 1, 0, 0, 1 } },
+        .{ .position = .{ -0.5, 0.5, 0 }, .normal = @splat(0), .uv = @splat(0), .color = .{ 0, 1, 0, 1 } },
+    };
+    const rect_indices: [6]u32 = .{
+        0, 1, 2,
+        2, 1, 3,
+    };
+
+    const rectangle = try gpu.uploadMesh(&gfx, &imm, &rect_vertices, &rect_indices);
+    try main_deletion_queue.push(.{ .gpu_buffer = rectangle.vertex_buffer });
+    try main_deletion_queue.push(.{ .gpu_buffer = rectangle.index_buffer });
 
     const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
     defer imgui_ctx.deinit();
@@ -226,11 +270,19 @@ pub fn main(init: std.process.Init) !void {
 
         transitionImage(cmd, draw_image.handle, .undefined, .general, .{ .memory_read = true, .memory_write = true });
 
-        drawBackground(cmd, resource_heap.bind_info, draw_extent, effect);
+        drawBackground(cmd, compute_resource_heap.bind_info, draw_extent, effect);
 
         transitionImage(cmd, draw_image.handle, .general, .general, .{ .memory_read = true, .memory_write = true });
 
-        drawGeometry(cmd, triangle_pipeline, draw_image.view, draw_extent);
+        drawGeometry(
+            cmd,
+            triangle_pipeline,
+            mesh_pipeline,
+            draw_image.view,
+            draw_extent,
+            rectangle.vertex_buffer.device_address,
+            rectangle.index_buffer.handle,
+        );
 
         transitionImage(cmd, draw_image.handle, .general, .general, .{ .memory_read = true });
         transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{ .memory_write = true });
@@ -278,16 +330,19 @@ pub fn main(init: std.process.Init) !void {
 
 fn drawGeometry(
     cmd: CommandBuffer,
-    pipeline: vk.Pipeline,
+    triangle_pipeline: vk.Pipeline,
+    mesh_pipeline: vk.Pipeline,
     image_view: vk.ImageView,
     extent: vk.Extent2D,
+    vertex_buffer: vk.DeviceAddress,
+    index_buffer: vk.Buffer,
 ) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
 
     const render_info = vkinit.renderingInfo(extent, &color_attachment);
     cmd.beginRendering(&render_info);
 
-    cmd.bindPipeline(.graphics, pipeline);
+    cmd.bindPipeline(.graphics, triangle_pipeline);
 
     const viewport: vk.Viewport = .{
         .x = 0,
@@ -306,6 +361,25 @@ fn drawGeometry(
     cmd.setScissor(0, @ptrCast(&scissor));
 
     cmd.draw(3, 1, 0, 0);
+
+    cmd.bindPipeline(.graphics, mesh_pipeline);
+
+    const push: gpu.DrawPushConstants = .{
+        .world_matrix = math.mat.identity(math.Mat4),
+        .vertex_buffer = vertex_buffer,
+    };
+    const push_info: vk.PushDataInfoEXT = .{
+        .offset = 0,
+        .data = .{
+            .address = &push,
+            .size = @sizeOf(@TypeOf(push)),
+        },
+    };
+    cmd.pushDataEXT(&push_info);
+
+    cmd.bindIndexBuffer(index_buffer, 0, .uint32);
+
+    cmd.drawIndexed(6, 1, 0, 0, 0);
 
     cmd.endRendering();
 }
