@@ -1,6 +1,15 @@
 import std;
 
+[[layout(.Std430)]]
+struct PushConstants {
+    data1: f32x4,
+    data2: f32x4,
+    data3: f32x4,
+    data4: f32x4,
+}
+
 struct Input {
+    [[immediate(0)]] push: PushConstants,
     [[image(0), format(.RGBA, .F16)]] target: [image; 2]f32,
 }
 
@@ -9,16 +18,14 @@ fn main(input: Input) with (dispatch: std::Dispatch, group: std::WorkGroup) {
     let texel = dispatch.thread.id.xy;
     let size = input.target.dimensions();
 
+    let top_color = input.push.data1;
+    let bottom_color = input.push.data2;
+
     if texel.x >= size.x || texel.y >= size.y {
         return;
     }
 
-    let local = group.thread.id.xy;
-    let color = f32x4 { 0.0, 0.0, 0.0, 1.0 };
-    if local.x != 0 && local.y != 0 {
-        color.x = (texel.x as f32) / (size.x as f32);
-        color.y = (texel.y as f32) / (size.y as f32);
-    }
-
+    let blend = texel.y as f32 / size.y as f32;
+    let color = std::mix(top_color, bottom_color, f32x4{ blend, blend, blend, blend });
     input.target[...texel] = color;
 }

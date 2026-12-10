@@ -1,7 +1,10 @@
 const std = @import("std");
 const vk = @import("vulkan");
 const vma = @import("vma");
+const math = @import("math.zig");
+
 const Gfx = @import("Gfx.zig");
+const Vec4 = math.Vec4;
 
 pub const Image = struct {
     handle: vk.Image,
@@ -12,7 +15,18 @@ pub const Image = struct {
     format: vk.Format,
 };
 
-pub const PushConstants = extern struct {};
+pub const ComputePushConstants = extern struct {
+    data1: Vec4,
+    data2: Vec4,
+    data3: Vec4,
+    data4: Vec4,
+};
+
+pub const ComputeEffect = struct {
+    name: [:0]const u8,
+    pipeline: vk.Pipeline,
+    data: ComputePushConstants,
+};
 
 pub const Buffer = struct {
     handle: vk.Buffer,

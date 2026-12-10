@@ -8,6 +8,7 @@ const vma = @import("vma");
 const assert = std.debug.assert;
 const gpu = @import("gpu.zig");
 const imgui = @import("imgui");
+const math = @import("math.zig");
 
 const Gfx = @import("Gfx.zig");
 const Window = @import("Window.zig");
@@ -91,31 +92,41 @@ pub fn main(init: std.process.Init) !void {
     defer gfx.device.destroySemaphore(timeline_semaphore, null);
 
     const heap_properties = gfx.getDescriptorHeapProperties();
-
-    const compute_pipeline = try createComputePipeline(
-        &gfx,
-        @alignCast(@embedFile("shader.gradient")),
-        &.{
-            .{
-                .descriptor_set = 1,
-                .first_binding = 0,
-                .binding_count = 1,
-                .resource_mask = .{
-                    .read_write_image_ext = true,
-                },
-                .source = .heap_with_constant_offset_ext,
-                .source_data = .{
-                    .constant_offset = .{
-                        .heap_offset = 0,
-                        .heap_array_stride = 0,
-                        .sampler_heap_offset = 0,
-                        .sampler_heap_array_stride = 0,
-                    },
-                },
+    const compute_mapping: vk.DescriptorSetAndBindingMappingEXT = .{
+        .descriptor_set = 1,
+        .first_binding = 0,
+        .binding_count = 1,
+        .resource_mask = .{
+            .read_write_image_ext = true,
+        },
+        .source = .heap_with_constant_offset_ext,
+        .source_data = .{
+            .constant_offset = .{
+                .heap_offset = 0,
+                .heap_array_stride = 0,
+                .sampler_heap_offset = 0,
+                .sampler_heap_array_stride = 0,
             },
         },
-    );
-    try main_deletion_queue.push(.{ .pipeline = compute_pipeline });
+    };
+
+    const gradient_pipeline = try createComputePipeline(&gfx, @alignCast(@embedFile("shader.gradient")), &.{compute_mapping});
+    try main_deletion_queue.push(.{ .pipeline = gradient_pipeline });
+
+    const sky_pipeline = try createComputePipeline(&gfx, @alignCast(@embedFile("shader.sky")), &.{compute_mapping});
+    try main_deletion_queue.push(.{ .pipeline = sky_pipeline });
+
+    var background_effects: std.ArrayList(gpu.ComputeEffect) = .empty;
+    var current_background_effect: u32 = 0;
+
+    var compute_data = std.mem.zeroes(gpu.ComputePushConstants);
+
+    compute_data.data1 = .{ 1, 0, 0, 1 };
+    compute_data.data2 = .{ 0, 0, 1, 1 };
+    try background_effects.append(static_allocator, .{ .name = "gradient", .pipeline = gradient_pipeline, .data = compute_data });
+
+    compute_data.data1 = .{ 0.1, 0.2, 0.4, 0.97 };
+    try background_effects.append(static_allocator, .{ .name = "sky", .pipeline = sky_pipeline, .data = compute_data });
 
     const resource_heap_alignment = @max(
         heap_properties.image_descriptor_alignment,
@@ -188,11 +199,23 @@ pub fn main(init: std.process.Init) !void {
             &recreate_swapchain,
         ) orelse continue;
 
+        const effect = &background_effects.items[current_background_effect];
+
         imgui.ImGui_ImplVulkan_NewFrame();
         imgui.ImGui_ImplSDL3_NewFrame();
         imgui.igNewFrame();
 
-        imgui.igShowDemoWindow(null);
+        if (imgui.igBegin("background", null, 0)) {
+            imgui.igText("Selected effect: %s", effect.name.ptr);
+
+            _ = imgui.igSliderInt("Effect Index", @ptrCast(&current_background_effect), 0, @intCast(background_effects.items.len - 1), null, 0);
+
+            _ = imgui.igDragFloat4("data1", &effect.data.data1, 0.01, 0, 1, null, 0);
+            _ = imgui.igDragFloat4("data2", &effect.data.data2, 0.01, 0, 1, null, 0);
+            _ = imgui.igDragFloat4("data3", &effect.data.data3, 0.01, 0, 1, null, 0);
+            _ = imgui.igDragFloat4("data4", &effect.data.data4, 0.01, 0, 1, null, 0);
+        }
+        imgui.igEnd();
 
         imgui.igRender();
 
@@ -209,7 +232,7 @@ pub fn main(init: std.process.Init) !void {
 
         transitionImage(cmd, draw_image.handle, .undefined, .general, .{ .memory_read = true, .memory_write = true });
 
-        drawBackground(cmd, compute_pipeline, resource_heap.bind_info, draw_extent);
+        drawBackground(cmd, resource_heap.bind_info, draw_extent, effect);
 
         transitionImage(cmd, draw_image.handle, .general, .general, .{ .memory_read = true });
         transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{ .memory_write = true });
@@ -284,13 +307,21 @@ fn drawImGui(cmd: CommandBuffer, image_view: vk.ImageView, extent: vk.Extent2D) 
 
 fn drawBackground(
     cmd: CommandBuffer,
-    compute_pipeline: vk.Pipeline,
     bind_heap_info: vk.BindHeapInfoEXT,
     draw_extent: vk.Extent2D,
+    effect: *const gpu.ComputeEffect,
 ) void {
-    cmd.bindPipeline(.compute, compute_pipeline);
+    cmd.bindPipeline(.compute, effect.pipeline);
 
     cmd.bindResourceHeapEXT(&bind_heap_info);
+
+    cmd.pushDataEXT(&.{
+        .offset = 0,
+        .data = .{
+            .address = &effect.data,
+            .size = @sizeOf(@TypeOf(effect.data)),
+        },
+    });
 
     const width: f32 = @floatFromInt(draw_extent.width);
     const height: f32 = @floatFromInt(draw_extent.height);

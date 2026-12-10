@@ -1,0 +1,69 @@
+import std;
+
+[[layout(.Std430)]]
+struct PushConstants {
+    data1: f32x4,
+    data2: f32x4,
+    data3: f32x4,
+    data4: f32x4,
+}
+
+struct Input {
+    [[immediate(0)]] push: PushConstants,
+    [[image(0), format(.RGBA, .F16)]] target: [image; 2]f32,
+}
+
+fn noise2D(x: f32x2) -> f32 {
+	let xhash = std::cos(x.x * 37.0);
+	let yhash = std::cos(x.y * 57.0);
+	return std::fract(415.92653 * (xhash + yhash));
+}
+
+fn noisyStarField( sample_pos: f32x2, threshold: f32) -> f32 {
+	let star_val = noise2D(sample_pos);
+	if (star_val >= threshold) {
+		star_val = std::pow((star_val - threshold) / (1.0 - threshold), 6.0);
+	} else {
+		star_val = 0.0;
+	}
+	return star_val;
+}
+
+fn stableStarField(sample_pos: f32x2, threshold: f32) -> f32 {
+	let fract_x = std::fract(sample_pos.x);
+	let fract_y = std::fract(sample_pos.y);
+	let floor_sample = std::floor(sample_pos);
+	let v1 = noisyStarField(floor_sample + f32x2{ 0.0, 0.0 }, threshold);
+	let v2 = noisyStarField(floor_sample + f32x2{ 0.0, 1.0 }, threshold);
+	let v3 = noisyStarField(floor_sample + f32x2{ 1.0, 0.0 }, threshold);
+	let v4 = noisyStarField(floor_sample + f32x2{ 1.0, 1.0 }, threshold);
+
+	let a1 = v1 * (1.0 - fract_x) * (1.0 - fract_y);
+	let a2 = v2 * (1.0 - fract_x) * fract_y;
+	let a3 = v3 * fract_x * (1.0 - fract_y);
+	let a4 = v4 * fract_x * fract_y;
+
+	return a1 + a2 + a3 + a4;
+}
+
+[[stage(.Compute), workgroup_size(16, 16)]]
+fn main(input: Input) with (dispatch: std::Dispatch, group: std::WorkGroup) {
+    let texel = dispatch.thread.id.xy;
+    let size = input.target.dimensions();
+
+    if texel.x >= size.x || texel.y >= size.y {
+        return;
+    }
+
+	let frag_coords = texel.xy as f32x2;
+	let color = input.push.data1.xyz * (frag_coords.y / size.y as f32);
+	let threshold = input.push.data1.w;
+
+	const x_rate = 0.2;
+	const y_rate = -0.06;
+	let sample_pos = frag_coords + f32x2{ x_rate, y_rate };
+	let star_val = stableStarField(sample_pos, threshold);
+	color += star_val;
+
+    input.target[...texel] = color.xyz1;
+}
