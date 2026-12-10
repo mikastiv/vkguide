@@ -110,10 +110,10 @@ pub fn main(init: std.process.Init) !void {
         },
     };
 
-    const gradient_pipeline = try createComputePipeline(&gfx, @alignCast(@embedFile("shader.gradient")), &.{compute_mapping});
+    const gradient_pipeline = try gpu.createComputePipeline(&gfx, @alignCast(@embedFile("shader.gradient")), &.{compute_mapping});
     try main_deletion_queue.push(.{ .pipeline = gradient_pipeline });
 
-    const sky_pipeline = try createComputePipeline(&gfx, @alignCast(@embedFile("shader.sky")), &.{compute_mapping});
+    const sky_pipeline = try gpu.createComputePipeline(&gfx, @alignCast(@embedFile("shader.sky")), &.{compute_mapping});
     try main_deletion_queue.push(.{ .pipeline = sky_pipeline });
 
     var background_effects: std.ArrayList(gpu.ComputeEffect) = .empty;
@@ -140,6 +140,20 @@ pub fn main(init: std.process.Init) !void {
         heap_properties.image_descriptor_size,
         heap_properties.image_descriptor_size,
     );
+
+    const triangle_pipeline = try gpu.createGraphicsPipeline(&gfx, .{
+        .vertex_shader = @alignCast(@embedFile("shader.colored_triangle.vert")),
+        .fragment_shader = @alignCast(@embedFile("shader.colored_triangle.frag")),
+        .topology = .triangle_list,
+        .mode = .fill,
+        .cull_mode = .{ .back = true },
+        .front_face = .clockwise,
+        .format = draw_image.format,
+        .depth_format = .undefined,
+        .vertex_mappings = &.{},
+        .fragment_mappings = &.{},
+    });
+    try main_deletion_queue.push(.{ .pipeline = triangle_pipeline });
 
     const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
     defer imgui_ctx.deinit();
@@ -214,6 +228,10 @@ pub fn main(init: std.process.Init) !void {
 
         drawBackground(cmd, resource_heap.bind_info, draw_extent, effect);
 
+        transitionImage(cmd, draw_image.handle, .general, .general, .{ .memory_read = true, .memory_write = true });
+
+        drawGeometry(cmd, triangle_pipeline, draw_image.view, draw_extent);
+
         transitionImage(cmd, draw_image.handle, .general, .general, .{ .memory_read = true });
         transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{ .memory_write = true });
 
@@ -227,15 +245,7 @@ pub fn main(init: std.process.Init) !void {
 
         try cmd.endCommandBuffer();
 
-        const cmd_info = vkinit.commandBufferSubmitInfo(cmd.handle);
-        const wait_info = vkinit.semaphoreSubmitInfo(frame_data.swapchain_semaphore, .{ .all_commands = true }, 0);
-        const signal_infos = [_]vk.SemaphoreSubmitInfo{
-            vkinit.semaphoreSubmitInfo(render_semaphores[image_index], .{ .all_commands = true }, 0),
-            vkinit.semaphoreSubmitInfo(timeline_semaphore, .{ .all_commands = true }, next_signal_value),
-        };
-
-        const submit = vkinit.submitInfo(&cmd_info, @ptrCast(&wait_info), &signal_infos);
-        try gfx.gfx_queue.submit2(@ptrCast(&submit), .null);
+        try endFrame(&gfx, cmd, frame_data.swapchain_semaphore, render_semaphores[image_index], timeline_semaphore, next_signal_value);
 
         current_frame = (current_frame + 1) % frame_overlap;
         frame_number += 1;
@@ -266,21 +276,36 @@ pub fn main(init: std.process.Init) !void {
     try gfx.device.deviceWaitIdle();
 }
 
-fn drawImGui(cmd: CommandBuffer, image_view: vk.ImageView, extent: vk.Extent2D) void {
+fn drawGeometry(
+    cmd: CommandBuffer,
+    pipeline: vk.Pipeline,
+    image_view: vk.ImageView,
+    extent: vk.Extent2D,
+) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
 
-    cmd.beginRendering(&.{
-        .render_area = .{
-            .offset = .{ .x = 0, .y = 0 },
-            .extent = extent,
-        },
-        .layer_count = 1,
-        .view_mask = 0,
-        .color_attachment_count = 1,
-        .p_color_attachments = @ptrCast(&color_attachment),
-    });
+    const render_info = vkinit.renderingInfo(extent, &color_attachment);
+    cmd.beginRendering(&render_info);
 
-    imgui.ImGui_ImplVulkan_RenderDrawData(imgui.igGetDrawData(), @ptrCast(cmd.handle), null);
+    cmd.bindPipeline(.graphics, pipeline);
+
+    const viewport: vk.Viewport = .{
+        .x = 0,
+        .y = 0,
+        .width = @floatFromInt(extent.width),
+        .height = @floatFromInt(extent.height),
+        .min_depth = 0,
+        .max_depth = 1,
+    };
+    cmd.setViewport(0, @ptrCast(&viewport));
+
+    const scissor: vk.Rect2D = .{
+        .offset = .{ .x = 0, .y = 0 },
+        .extent = extent,
+    };
+    cmd.setScissor(0, @ptrCast(&scissor));
+
+    cmd.draw(3, 1, 0, 0);
 
     cmd.endRendering();
 }
@@ -306,6 +331,17 @@ fn drawBackground(
     const width: f32 = @floatFromInt(draw_extent.width);
     const height: f32 = @floatFromInt(draw_extent.height);
     cmd.dispatch(@ceil(width / 16.0), @ceil(height / 16.0), 1);
+}
+
+fn drawImGui(cmd: CommandBuffer, image_view: vk.ImageView, extent: vk.Extent2D) void {
+    const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
+
+    const render_info = vkinit.renderingInfo(extent, &color_attachment);
+    cmd.beginRendering(&render_info);
+
+    imgui.ImGui_ImplVulkan_RenderDrawData(imgui.igGetDrawData(), @ptrCast(cmd.handle), null);
+
+    cmd.endRendering();
 }
 
 fn createDrawImage(gfx: *const Gfx, format: vk.Format, extent: vk.Extent2D) !gpu.Image {
@@ -422,47 +458,6 @@ fn transitionImage(
     cmd.pipelineBarrier2(&dependency_info);
 }
 
-fn createComputePipeline(
-    gfx: *const Gfx,
-    shader_bytecode: []align(4) const u8,
-    mappings: []const vk.DescriptorSetAndBindingMappingEXT,
-) !vk.Pipeline {
-    const shader_info: vk.ShaderModuleCreateInfo = .{
-        .p_code = std.mem.bytesAsSlice(u32, shader_bytecode).ptr,
-        .code_size = shader_bytecode.len,
-    };
-    const shader = try gfx.device.createShaderModule(&shader_info, null);
-    defer gfx.device.destroyShaderModule(shader, null);
-
-    const mapping_info: vk.ShaderDescriptorSetAndBindingMappingInfoEXT = .{
-        .mapping_count = @intCast(mappings.len),
-        .p_mappings = mappings.ptr,
-    };
-
-    const stage_info: vk.PipelineShaderStageCreateInfo = .{
-        .p_next = if (mappings.len > 0) &mapping_info else null,
-        .stage = .{ .compute = true },
-        .module = shader,
-        .p_name = "main",
-    };
-
-    const flags: vk.PipelineCreateFlags2CreateInfo = .{
-        .flags = .{ .descriptor_heap_ext = true },
-    };
-
-    const pipeline_info: vk.ComputePipelineCreateInfo = .{
-        .p_next = &flags,
-        .stage = stage_info,
-        .base_pipeline_index = 0,
-    };
-
-    var pipeline: vk.Pipeline = .null;
-    const result = try gfx.device.createComputePipelines(.null, @ptrCast(&pipeline_info), null, @ptrCast(&pipeline));
-    assert(result == .success);
-
-    return pipeline;
-}
-
 fn beginFrame(
     gfx: *const Gfx,
     swapchain: *const Swapchain,
@@ -495,4 +490,23 @@ fn beginFrame(
     }
 
     return next_image_result.image_index;
+}
+
+fn endFrame(
+    gfx: *const Gfx,
+    cmd: CommandBuffer,
+    swapchain_semaphore: vk.Semaphore,
+    render_semaphore: vk.Semaphore,
+    timeline_semaphore: vk.Semaphore,
+    signal_value: u64,
+) !void {
+    const cmd_info = vkinit.commandBufferSubmitInfo(cmd.handle);
+    const wait_info = vkinit.semaphoreSubmitInfo(swapchain_semaphore, .{ .all_commands = true }, 0);
+    const signal_infos = [_]vk.SemaphoreSubmitInfo{
+        vkinit.semaphoreSubmitInfo(render_semaphore, .{ .all_commands = true }, 0),
+        vkinit.semaphoreSubmitInfo(timeline_semaphore, .{ .all_commands = true }, signal_value),
+    };
+
+    const submit = vkinit.submitInfo(&cmd_info, @ptrCast(&wait_info), &signal_infos);
+    try gfx.gfx_queue.submit2(@ptrCast(&submit), .null);
 }

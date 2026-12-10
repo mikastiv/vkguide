@@ -1,0 +1,26 @@
+import std;
+
+struct Output {
+	[[position]] pos: f32x4,
+	[[location(0)]] color: f32x3,
+}
+
+const positions: [array;?]f32x3 = {
+	f32x3{ 1, 1, 0 },
+	f32x3{ -1, 1, 0 },
+	f32x3{ 0, -1, 0 },
+};
+
+const colors: [array;?]f32x3 = {
+	f32x3{ 1, 0, 0 },
+	f32x3{ 0, 1, 0 },
+	f32x3{ 0, 0, 1 },
+};
+
+[[stage(.Vertex)]]
+fn main() -> Output with (vertex: std::Vertex) {
+	return {
+		positions[vertex.index].xyz1,
+		colors[vertex.index],
+	};
+}

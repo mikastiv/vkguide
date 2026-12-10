@@ -114,6 +114,19 @@ pub fn renderingAttachmentInfo(
     };
 }
 
+pub fn renderingInfo(extent: vk.Extent2D, color_attachment: *const vk.RenderingAttachmentInfo) vk.RenderingInfo {
+    return .{
+        .render_area = .{
+            .offset = .{ .x = 0, .y = 0 },
+            .extent = extent,
+        },
+        .layer_count = 1,
+        .view_mask = 0,
+        .color_attachment_count = 1,
+        .p_color_attachments = @ptrCast(color_attachment),
+    };
+}
+
 pub fn commandBufferAllocateInfo(pool: vk.CommandPool) vk.CommandBufferAllocateInfo {
     return .{
         .command_buffer_count = 1,

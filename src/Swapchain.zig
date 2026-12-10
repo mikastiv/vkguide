@@ -25,7 +25,7 @@ pub fn init(
     height: u32,
     old_swapchain: vk.SwapchainKHR,
 ) !Swapchain {
-    const format: vk.Format = .b8g8r8a8_srgb;
+    const format: vk.Format = .b8g8r8a8_unorm;
     const color_space: vk.ColorSpaceKHR = .srgb_nonlinear_khr;
     const present_mode: vk.PresentModeKHR = .fifo_khr;
 

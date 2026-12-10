@@ -1,0 +1,14 @@
+import std;
+
+struct Input {
+	[[location(0)]] color: f32x3,
+}
+
+struct Output {
+	[[color(0)]] rgba: f32x4,
+}
+
+[[stage(.Fragment)]]
+fn main(input: Input) -> Output {
+	return { input.color.rgb1 };
+}
