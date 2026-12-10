@@ -23,6 +23,11 @@ pub fn build(b: *std.Build) void {
     });
     vma.module("vma-zig").addImport("vulkan", vulkan);
 
+    const mksv = b.dependency("mksv", .{
+        .target = target,
+        .optimize = optimize,
+    });
+
     const imgui = buildImGui(b, target, optimize, sdl.artifact("SDL3"));
 
     const exe = b.addExecutable(.{
@@ -37,6 +42,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "sdl", .module = sdl.module("sdl3") },
                 .{ .name = "vma", .module = vma.module("vma-zig") },
                 .{ .name = "imgui", .module = imgui },
+                .{ .name = "mksv", .module = mksv.module("mksv") },
             },
         }),
     });

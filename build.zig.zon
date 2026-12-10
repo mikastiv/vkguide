@@ -28,6 +28,10 @@
             .url = "git+https://github.com/KhronosGroup/Vulkan-Headers#f6a6f7ab165cedbfa2a7d0c93fe27a2d01ce09c8",
             .hash = "N-V-__8AAC1ZbAIG2kVq3iPpAWaOlDTQ3MOyOyQQR0o_-9ez",
         },
+        .mksv = .{
+            .url = "git+https://codeberg.org/mikastiv/mksv#8cd94fc9543123f392413aad4966fc6a68f52cf3",
+            .hash = "mksv-0.0.1-SesxeBxYAQD2JlVxr9X0RcZvZIsPCKTeBkYFMuLLyIW8",
+        },
     },
     .paths = .{
         "build.zig",

@@ -45,6 +45,17 @@ pub const MeshBuffers = struct {
     index_buffer: Buffer,
 };
 
+pub const GeometrySurface = struct {
+    start_index: u32,
+    count: u32,
+};
+
+pub const MeshAsset = struct {
+    name: []const u8,
+    surfaces: []GeometrySurface,
+    buffers: MeshBuffers,
+};
+
 pub const ComputeEffect = struct {
     name: [:0]const u8,
     pipeline: vk.Pipeline,

@@ -9,6 +9,7 @@ const assert = std.debug.assert;
 const gpu = @import("gpu.zig");
 const imgui = @import("imgui");
 const math = @import("math.zig");
+const mksv = @import("mksv");
 
 const Gfx = @import("Gfx.zig");
 const Window = @import("Window.zig");
@@ -18,6 +19,10 @@ const CommandBuffer = vk.CommandBufferProxy;
 const DeletionQueue = @import("DeletionQueue.zig");
 const ImGui = @import("ImGui.zig");
 const ImmediateContext = @import("ImmediateContext.zig");
+const Gltf = mksv.Gltf;
+const Vec2 = math.Vec2;
+const Vec3 = math.Vec3;
+const Vec4 = math.Vec4;
 
 const debug_mode = builtin.mode == .debug;
 const frame_overlap = 2;
@@ -26,6 +31,10 @@ pub fn main(init: std.process.Init) !void {
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     const static_allocator = arena.allocator();
 
+    var scratch_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    const scratch_allocator = scratch_arena.allocator();
+
+    const io = init.io;
     const gpa = init.gpa;
 
     if (!sdl.SDL_Init(sdl.SDL_INIT_VIDEO)) {
@@ -147,7 +156,7 @@ pub fn main(init: std.process.Init) !void {
         .topology = .triangle_list,
         .mode = .fill,
         .cull_mode = .{ .back = true },
-        .front_face = .clockwise,
+        .front_face = .counter_clockwise,
         .format = draw_image.format,
         .depth_format = .undefined,
         .vertex_mappings = &.{},
@@ -173,7 +182,7 @@ pub fn main(init: std.process.Init) !void {
         .topology = .triangle_list,
         .mode = .fill,
         .cull_mode = .{ .back = true },
-        .front_face = .clockwise,
+        .front_face = .counter_clockwise,
         .format = draw_image.format,
         .depth_format = .undefined,
         .vertex_mappings = &.{vertex_mapping},
@@ -198,6 +207,21 @@ pub fn main(init: std.process.Init) !void {
     const rectangle = try gpu.uploadMesh(&gfx, &imm, &rect_vertices, &rect_indices);
     try main_deletion_queue.push(.{ .gpu_buffer = rectangle.vertex_buffer });
     try main_deletion_queue.push(.{ .gpu_buffer = rectangle.index_buffer });
+
+    var surface: gpu.GeometrySurface = .{ .start_index = 0, .count = 6 };
+    const rectangle_mesh: gpu.MeshAsset = .{
+        .name = "",
+        .surfaces = @ptrCast(&surface),
+        .buffers = rectangle,
+    };
+
+    const test_mesh = try loadGltfMeshes(scratch_allocator, static_allocator, io, &gfx, &imm, "assets/basicmesh.glb");
+    defer {
+        for (test_mesh.?) |asset| {
+            asset.buffers.vertex_buffer.deinit(&gfx);
+            asset.buffers.index_buffer.deinit(&gfx);
+        }
+    }
 
     const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
     defer imgui_ctx.deinit();
@@ -227,15 +251,17 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
 
-        const frame_data = &frames[current_frame];
+        const frame = &frames[current_frame];
         const image_index = try beginFrame(
             &gfx,
             &swapchain,
-            frame_data.swapchain_semaphore,
+            frame.swapchain_semaphore,
             timeline_semaphore,
             next_signal_value,
             &recreate_swapchain,
         ) orelse continue;
+
+        const render_semaphore = render_semaphores[image_index];
 
         const effect = &background_effects.items[current_background_effect];
 
@@ -257,7 +283,7 @@ pub fn main(init: std.process.Init) !void {
 
         imgui.igRender();
 
-        frame_data.deletion_queue.flush(&gfx);
+        frame.deletion_queue.flush(&gfx);
 
         try gfx.device.resetCommandPool(frames[current_frame].command_pool, .{});
         const cmd = frames[current_frame].command_buffer;
@@ -280,8 +306,8 @@ pub fn main(init: std.process.Init) !void {
             mesh_pipeline,
             draw_image.view,
             draw_extent,
-            rectangle.vertex_buffer.device_address,
-            rectangle.index_buffer.handle,
+            &test_mesh.?[2],
+            &rectangle_mesh,
         );
 
         transitionImage(cmd, draw_image.handle, .general, .general, .{ .memory_read = true });
@@ -297,7 +323,7 @@ pub fn main(init: std.process.Init) !void {
 
         try cmd.endCommandBuffer();
 
-        try endFrame(&gfx, cmd, frame_data.swapchain_semaphore, render_semaphores[image_index], timeline_semaphore, next_signal_value);
+        try endFrame(&gfx, cmd, frame.swapchain_semaphore, render_semaphore, timeline_semaphore, next_signal_value);
 
         current_frame = (current_frame + 1) % frame_overlap;
         frame_number += 1;
@@ -305,7 +331,7 @@ pub fn main(init: std.process.Init) !void {
 
         const present_info: vk.PresentInfoKHR = .{
             .wait_semaphore_count = 1,
-            .p_wait_semaphores = @ptrCast(&render_semaphores[image_index]),
+            .p_wait_semaphores = @ptrCast(&render_semaphore),
             .swapchain_count = 1,
             .p_swapchains = @ptrCast(&swapchain.handle),
             .p_image_indices = @ptrCast(&image_index),
@@ -334,8 +360,8 @@ fn drawGeometry(
     mesh_pipeline: vk.Pipeline,
     image_view: vk.ImageView,
     extent: vk.Extent2D,
-    vertex_buffer: vk.DeviceAddress,
-    index_buffer: vk.Buffer,
+    mesh: *const gpu.MeshAsset,
+    tmpmesh: *const gpu.MeshAsset,
 ) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
 
@@ -346,9 +372,9 @@ fn drawGeometry(
 
     const viewport: vk.Viewport = .{
         .x = 0,
-        .y = 0,
+        .y = @floatFromInt(extent.height),
         .width = @floatFromInt(extent.width),
-        .height = @floatFromInt(extent.height),
+        .height = -@as(f32, @floatFromInt(extent.height)),
         .min_depth = 0,
         .max_depth = 1,
     };
@@ -364,10 +390,16 @@ fn drawGeometry(
 
     cmd.bindPipeline(.graphics, mesh_pipeline);
 
-    const push: gpu.DrawPushConstants = .{
-        .world_matrix = math.mat.identity(math.Mat4),
-        .vertex_buffer = vertex_buffer,
+    const view = math.mat.lookAtRh(.{ 0, 0, 5 }, .{ 0, 0, 0 }, .{ 0, 1, 0 });
+    const aspect_ratio = @as(f32, @floatFromInt(extent.width)) / @as(f32, @floatFromInt(extent.height));
+    const projection = math.mat.perspectiveFovRh(std.math.degreesToRadians(70), aspect_ratio, 10000, 0.1);
+    const world_matrix = math.mat.mul(projection, view);
+
+    var push: gpu.DrawPushConstants = .{
+        .world_matrix = world_matrix,
+        .vertex_buffer = mesh.buffers.vertex_buffer.device_address,
     };
+
     const push_info: vk.PushDataInfoEXT = .{
         .offset = 0,
         .data = .{
@@ -377,9 +409,16 @@ fn drawGeometry(
     };
     cmd.pushDataEXT(&push_info);
 
-    cmd.bindIndexBuffer(index_buffer, 0, .uint32);
+    cmd.bindIndexBuffer(mesh.buffers.index_buffer.handle, 0, .uint32);
 
-    cmd.drawIndexed(6, 1, 0, 0, 0);
+    cmd.drawIndexed(mesh.surfaces[0].count, 1, mesh.surfaces[0].start_index, 0, 0);
+
+    push.vertex_buffer = tmpmesh.buffers.vertex_buffer.device_address;
+    cmd.pushDataEXT(&push_info);
+
+    cmd.bindIndexBuffer(tmpmesh.buffers.index_buffer.handle, 0, .uint32);
+
+    cmd.drawIndexed(tmpmesh.surfaces[0].count, 1, tmpmesh.surfaces[0].start_index, 0, 0);
 
     cmd.endRendering();
 }
@@ -416,6 +455,152 @@ fn drawImGui(cmd: CommandBuffer, image_view: vk.ImageView, extent: vk.Extent2D) 
     imgui.ImGui_ImplVulkan_RenderDrawData(imgui.igGetDrawData(), @ptrCast(cmd.handle), null);
 
     cmd.endRendering();
+}
+
+fn loadGltfMeshes(
+    scratch_allocator: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    gfx: *const Gfx,
+    imm: *const ImmediateContext,
+    filepath: []const u8,
+) !?[]gpu.MeshAsset {
+    const data = std.Io.Dir.cwd().readFileAllocOptions(
+        io,
+        filepath,
+        scratch_allocator,
+        .limited(std.math.maxInt(u32)),
+        .@"4",
+        null,
+    ) catch return null;
+
+    const gltf: Gltf = try .parse(scratch_allocator, data);
+
+    var diagnostics: ?[]const u8 = null;
+    gltf.validate(scratch_allocator, &diagnostics) catch |err| {
+        log.err("{s}", .{diagnostics.?});
+        return err;
+    };
+
+    const parent_dir = std.fs.path.dirname(filepath) orelse ".";
+    const binary = if (gltf.binary) |binary|
+        binary
+    else
+        try Gltf.loadUri(scratch_allocator, io, parent_dir, gltf.buffers.?[0].uri.?);
+
+    var meshes: std.ArrayList(gpu.MeshAsset) = .empty;
+    var indices: std.ArrayList(u32) = .empty;
+    var vertices: std.ArrayList(gpu.Vertex) = .empty;
+
+    for (gltf.meshes.?) |mesh| {
+        const name = try gpa.dupe(u8, mesh.name orelse "");
+        var surfaces: std.ArrayList(gpu.GeometrySurface) = .empty;
+
+        vertices.clearRetainingCapacity();
+        indices.clearRetainingCapacity();
+
+        for (mesh.primitives) |p| {
+            const start_index = indices.items.len;
+            const count = gltf.accessors.?[p.indices.?].count;
+
+            // load indices
+            {
+                const accessor = &gltf.accessors.?[p.indices.?];
+                try indices.ensureTotalCapacity(scratch_allocator, indices.items.len + accessor.count);
+
+                switch (accessor.componentType) {
+                    inline .unsigned_int, .unsigned_short => |component_type| {
+                        const T = switch (component_type) {
+                            .unsigned_int => u32,
+                            .unsigned_short => u16,
+                            else => unreachable,
+                        };
+
+                        var it = accessor.iterator(T, &gltf, binary);
+                        while (it.next()) |index| {
+                            try indices.append(scratch_allocator, index);
+                        }
+                    },
+                    else => unreachable,
+                }
+            }
+
+            // load vertex positions
+            const position_accessor = &gltf.accessors.?[p.attributes.map.get("POSITION").?];
+            const slice = try vertices.addManyAsSlice(scratch_allocator, position_accessor.count);
+            {
+                var it = position_accessor.iterator(Vec3, &gltf, binary);
+                var i: usize = 0;
+                while (it.next()) |position| : (i += 1) {
+                    const vertex: gpu.Vertex = .{
+                        .position = position,
+                        .normal = .{ 1, 0, 0 },
+                        .uv = @splat(0),
+                        .color = @splat(1),
+                    };
+                    slice[i] = vertex;
+                }
+            }
+
+            // load vertex normals
+            const maybe_normals = p.attributes.map.get("NORMAL");
+            if (maybe_normals) |normals| {
+                const accessor = &gltf.accessors.?[normals];
+
+                var it = accessor.iterator(Vec3, &gltf, binary);
+                var i: usize = 0;
+                while (it.next()) |normal| : (i += 1) {
+                    slice[i].normal = normal;
+                }
+            }
+
+            // load UVs
+            const maybe_uvs = p.attributes.map.get("TEXCOORD_0");
+            if (maybe_uvs) |uvs| {
+                const accessor = &gltf.accessors.?[uvs];
+
+                var it = accessor.iterator(Vec2, &gltf, binary);
+                var i: usize = 0;
+                while (it.next()) |uv| : (i += 1) {
+                    slice[i].uv = uv;
+                }
+            }
+
+            // load vertex colors
+            const maybe_colors = p.attributes.map.get("COLOR_0");
+            if (maybe_colors) |colors| {
+                const accessor = &gltf.accessors.?[colors];
+
+                var it = accessor.iterator(Vec4, &gltf, binary);
+                var i: usize = 0;
+                while (it.next()) |color| : (i += 1) {
+                    slice[i].color = color;
+                }
+            }
+
+            try surfaces.append(gpa, .{
+                .start_index = @intCast(start_index),
+                .count = @intCast(count),
+            });
+        }
+
+        const override_colors = true;
+        if (override_colors) {
+            for (vertices.items) |*vertex| {
+                vertex.color = math.vec3.toVec4(vertex.normal, 1);
+            }
+        }
+
+        const mesh_buffers = try gpu.uploadMesh(gfx, imm, vertices.items, indices.items);
+
+        try meshes.append(gpa, .{
+            .name = name,
+            .surfaces = try surfaces.toOwnedSlice(gpa),
+            .buffers = mesh_buffers,
+        });
+    }
+
+    return try meshes.toOwnedSlice(gpa);
 }
 
 fn createDrawImage(gfx: *const Gfx, format: vk.Format, extent: vk.Extent2D) !gpu.Image {

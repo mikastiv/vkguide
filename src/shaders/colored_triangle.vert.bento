@@ -6,9 +6,9 @@ struct Output {
 }
 
 const positions: [array;?]f32x3 = {
-	f32x3{ 1, 1, 0 },
-	f32x3{ -1, 1, 0 },
-	f32x3{ 0, -1, 0 },
+	f32x3{ 0, 1, 0 },
+	f32x3{ -1, -1, 0 },
+	f32x3{ 1, -1, 0 },
 };
 
 const colors: [array;?]f32x3 = {
