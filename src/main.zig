@@ -128,38 +128,18 @@ pub fn main(init: std.process.Init) !void {
     compute_data.data1 = .{ 0.1, 0.2, 0.4, 0.97 };
     try background_effects.append(static_allocator, .{ .name = "sky", .pipeline = sky_pipeline, .data = compute_data });
 
-    const resource_heap_alignment = @max(
-        heap_properties.image_descriptor_alignment,
-        heap_properties.buffer_descriptor_alignment,
-    );
-    const resource_heap: gpu.DescriptorHeap = try .init(
-        &gfx,
-        heap_properties.image_descriptor_size,
-        resource_heap_alignment,
-        heap_properties.resource_heap_alignment,
-        heap_properties.min_resource_heap_reserved_range,
-        heap_properties.max_resource_heap_size,
-    );
+    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, heap_properties.image_descriptor_size, &heap_properties);
     defer resource_heap.deinit(&gfx);
 
-    {
-        const resource_bytes = try resource_heap.map(&gfx);
-        defer gfx.vma.unmapMemory(resource_heap.buffer.allocation);
-
-        const image_info: vk.ImageDescriptorInfoEXT = .{
-            .p_view = &draw_image.view_info,
-            .layout = .general,
-        };
-        const resource: vk.ResourceDescriptorInfoEXT = .{
-            .type = .storage_image,
-            .data = .{ .p_image = &image_info },
-        };
-        const image_descriptor: vk.HostAddressRangeEXT = .{
-            .address = resource_bytes.ptr,
-            .size = heap_properties.image_descriptor_size,
-        };
-        try gfx.device.writeResourceDescriptorsEXT(@ptrCast(&resource), @ptrCast(&image_descriptor));
-    }
+    try resource_heap.writeImage(
+        &gfx,
+        &draw_image.view_info,
+        .general,
+        .storage_image,
+        0,
+        heap_properties.image_descriptor_size,
+        heap_properties.image_descriptor_size,
+    );
 
     const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
     defer imgui_ctx.deinit();

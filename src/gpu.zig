@@ -121,6 +121,28 @@ pub const DescriptorHeap = struct {
         };
     }
 
+    pub fn initResource(
+        gfx: *const Gfx,
+        data_size: vk.DeviceSize,
+        heap_properties: *const vk.PhysicalDeviceDescriptorHeapPropertiesEXT,
+    ) !DescriptorHeap {
+        const alignment = @max(
+            heap_properties.image_descriptor_alignment,
+            heap_properties.buffer_descriptor_alignment,
+        );
+
+        const resource_heap: DescriptorHeap = try .init(
+            gfx,
+            data_size,
+            alignment,
+            heap_properties.resource_heap_alignment,
+            heap_properties.min_resource_heap_reserved_range,
+            heap_properties.max_resource_heap_size,
+        );
+
+        return resource_heap;
+    }
+
     pub fn deinit(self: *const DescriptorHeap, gfx: *const Gfx) void {
         gfx.vma.destroyBuffer(self.buffer.handle, self.buffer.allocation);
     }
@@ -128,5 +150,33 @@ pub const DescriptorHeap = struct {
     pub fn map(self: *const DescriptorHeap, gfx: *const Gfx) ![]u8 {
         const ptr: [*]u8 = @ptrCast(try gfx.vma.mapMemory(self.buffer.allocation));
         return ptr[0..self.data_size];
+    }
+
+    pub fn writeImage(
+        self: *const DescriptorHeap,
+        gfx: *const Gfx,
+        view_info: *const vk.ImageViewCreateInfo,
+        layout: vk.ImageLayout,
+        descriptor_type: vk.DescriptorType,
+        slot: u32,
+        stride: vk.DeviceSize,
+        size: vk.DeviceSize,
+    ) !void {
+        const bytes = try self.map(gfx);
+        defer gfx.vma.unmapMemory(self.buffer.allocation);
+
+        const image_info: vk.ImageDescriptorInfoEXT = .{
+            .p_view = view_info,
+            .layout = layout,
+        };
+        const resource: vk.ResourceDescriptorInfoEXT = .{
+            .type = descriptor_type,
+            .data = .{ .p_image = &image_info },
+        };
+        const image_descriptor: vk.HostAddressRangeEXT = .{
+            .address = bytes.ptr + slot * stride,
+            .size = size,
+        };
+        try gfx.device.writeResourceDescriptorsEXT(@ptrCast(&resource), @ptrCast(&image_descriptor));
     }
 };
