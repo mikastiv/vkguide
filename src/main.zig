@@ -69,8 +69,18 @@ pub fn main(init: std.process.Init) !void {
     defer main_deletion_queue.deinit();
     defer main_deletion_queue.flush(&gfx);
 
-    const draw_image = try createDrawImage(&gfx, .r16g16b16a16_sfloat, swapchain.extent);
+    const draw_image_usage: vk.ImageUsageFlags = .{
+        .transfer_src = true,
+        .transfer_dst = true,
+        .storage = true,
+        .color_attachment = true,
+    };
+    const draw_image = try createImage(&gfx, .r16g16b16a16_sfloat, swapchain.extent, draw_image_usage, .{ .color = true });
     try main_deletion_queue.push(.{ .gpu_image = draw_image });
+
+    const depth_image_usage: vk.ImageUsageFlags = .{ .depth_stencil_attachment = true };
+    const depth_image = try createImage(&gfx, .d32_sfloat, swapchain.extent, depth_image_usage, .{ .depth = true });
+    try main_deletion_queue.push(.{ .gpu_image = depth_image });
 
     var frames: [frame_overlap]FrameData = .{
         try .init(gpa, &gfx),
@@ -101,6 +111,7 @@ pub fn main(init: std.process.Init) !void {
     defer gfx.device.destroySemaphore(timeline_semaphore, null);
 
     const heap_properties = gfx.getDescriptorHeapProperties();
+
     const compute_mapping: vk.DescriptorSetAndBindingMappingEXT = .{
         .descriptor_set = 1,
         .first_binding = 0,
@@ -150,20 +161,6 @@ pub fn main(init: std.process.Init) !void {
         heap_properties.image_descriptor_size,
     );
 
-    const triangle_pipeline = try gpu.createGraphicsPipeline(&gfx, .{
-        .vertex_shader = @alignCast(@embedFile("shader.colored_triangle.vert")),
-        .fragment_shader = @alignCast(@embedFile("shader.colored_triangle.frag")),
-        .topology = .triangle_list,
-        .mode = .fill,
-        .cull_mode = .{ .back = true },
-        .front_face = .counter_clockwise,
-        .format = draw_image.format,
-        .depth_format = .undefined,
-        .vertex_mappings = &.{},
-        .fragment_mappings = &.{},
-    });
-    try main_deletion_queue.push(.{ .pipeline = triangle_pipeline });
-
     const vertex_mapping: vk.DescriptorSetAndBindingMappingEXT = .{
         .descriptor_set = 0,
         .first_binding = 0,
@@ -184,7 +181,11 @@ pub fn main(init: std.process.Init) !void {
         .cull_mode = .{ .back = true },
         .front_face = .counter_clockwise,
         .format = draw_image.format,
-        .depth_format = .undefined,
+        .blend_enable = .true,
+        .blend_mode = .additive,
+        .depth_format = depth_image.format,
+        .depth_write_enable = .true,
+        .depth_compare_op = .greater_or_equal,
         .vertex_mappings = &.{vertex_mapping},
         .fragment_mappings = &.{},
     });
@@ -294,32 +295,26 @@ pub fn main(init: std.process.Init) !void {
         const cmd_begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit = true } };
         try cmd.beginCommandBuffer(&cmd_begin_info);
 
-        transitionImage(cmd, draw_image.handle, .undefined, .general, .{ .memory_read = true, .memory_write = true });
+        transitionImage(cmd, draw_image.handle, .undefined, .general, .{ .color = true });
 
         drawBackground(cmd, compute_resource_heap.bind_info, draw_extent, effect);
 
-        transitionImage(cmd, draw_image.handle, .general, .general, .{ .memory_read = true, .memory_write = true });
+        transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
+        transitionImage(cmd, depth_image.handle, .undefined, .general, .{ .depth = true });
 
-        drawGeometry(
-            cmd,
-            triangle_pipeline,
-            mesh_pipeline,
-            draw_image.view,
-            draw_extent,
-            &test_mesh.?[2],
-            &rectangle_mesh,
-        );
+        drawGeometry(cmd, mesh_pipeline, draw_image.view, depth_image.view, draw_extent, &test_mesh.?[2]);
+        drawGeometry(cmd, mesh_pipeline, draw_image.view, depth_image.view, draw_extent, &rectangle_mesh);
 
-        transitionImage(cmd, draw_image.handle, .general, .general, .{ .memory_read = true });
-        transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{ .memory_write = true });
+        transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
+        transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{ .color = true });
 
         copyImageToImage(cmd, draw_image.handle, swapchain.images[image_index], draw_extent, swapchain.extent);
 
-        transitionImage(cmd, swapchain.images[image_index], .general, .general, .{ .memory_read = true, .memory_write = true });
+        transitionImage(cmd, swapchain.images[image_index], .general, .general, .{ .color = true });
 
         drawImGui(cmd, swapchain.image_views[image_index], swapchain.extent);
 
-        transitionImage(cmd, swapchain.images[image_index], .general, .present_src_khr, .{});
+        transitionImage(cmd, swapchain.images[image_index], .general, .present_src_khr, .{ .color = true });
 
         try cmd.endCommandBuffer();
 
@@ -356,19 +351,19 @@ pub fn main(init: std.process.Init) !void {
 
 fn drawGeometry(
     cmd: CommandBuffer,
-    triangle_pipeline: vk.Pipeline,
     mesh_pipeline: vk.Pipeline,
     image_view: vk.ImageView,
+    depth_view: vk.ImageView,
     extent: vk.Extent2D,
     mesh: *const gpu.MeshAsset,
-    tmpmesh: *const gpu.MeshAsset,
 ) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
+    const depth_attachment = vkinit.renderingAttachmentInfo(depth_view, .general, .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } });
 
-    const render_info = vkinit.renderingInfo(extent, &color_attachment);
+    const render_info = vkinit.renderingInfo(extent, &color_attachment, &depth_attachment);
     cmd.beginRendering(&render_info);
 
-    cmd.bindPipeline(.graphics, triangle_pipeline);
+    cmd.bindPipeline(.graphics, mesh_pipeline);
 
     const viewport: vk.Viewport = .{
         .x = 0,
@@ -386,16 +381,12 @@ fn drawGeometry(
     };
     cmd.setScissor(0, @ptrCast(&scissor));
 
-    cmd.draw(3, 1, 0, 0);
-
-    cmd.bindPipeline(.graphics, mesh_pipeline);
-
     const view = math.mat.lookAtRh(.{ 0, 0, 5 }, .{ 0, 0, 0 }, .{ 0, 1, 0 });
     const aspect_ratio = @as(f32, @floatFromInt(extent.width)) / @as(f32, @floatFromInt(extent.height));
     const projection = math.mat.perspectiveFovRh(std.math.degreesToRadians(70), aspect_ratio, 10000, 0.1);
     const world_matrix = math.mat.mul(projection, view);
 
-    var push: gpu.DrawPushConstants = .{
+    const push: gpu.DrawPushConstants = .{
         .world_matrix = world_matrix,
         .vertex_buffer = mesh.buffers.vertex_buffer.device_address,
     };
@@ -412,13 +403,6 @@ fn drawGeometry(
     cmd.bindIndexBuffer(mesh.buffers.index_buffer.handle, 0, .uint32);
 
     cmd.drawIndexed(mesh.surfaces[0].count, 1, mesh.surfaces[0].start_index, 0, 0);
-
-    push.vertex_buffer = tmpmesh.buffers.vertex_buffer.device_address;
-    cmd.pushDataEXT(&push_info);
-
-    cmd.bindIndexBuffer(tmpmesh.buffers.index_buffer.handle, 0, .uint32);
-
-    cmd.drawIndexed(tmpmesh.surfaces[0].count, 1, tmpmesh.surfaces[0].start_index, 0, 0);
 
     cmd.endRendering();
 }
@@ -449,7 +433,7 @@ fn drawBackground(
 fn drawImGui(cmd: CommandBuffer, image_view: vk.ImageView, extent: vk.Extent2D) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
 
-    const render_info = vkinit.renderingInfo(extent, &color_attachment);
+    const render_info = vkinit.renderingInfo(extent, &color_attachment, null);
     cmd.beginRendering(&render_info);
 
     imgui.ImGui_ImplVulkan_RenderDrawData(imgui.igGetDrawData(), @ptrCast(cmd.handle), null);
@@ -603,19 +587,19 @@ fn loadGltfMeshes(
     return try meshes.toOwnedSlice(gpa);
 }
 
-fn createDrawImage(gfx: *const Gfx, format: vk.Format, extent: vk.Extent2D) !gpu.Image {
+fn createImage(
+    gfx: *const Gfx,
+    format: vk.Format,
+    extent: vk.Extent2D,
+    usage: vk.ImageUsageFlags,
+    aspect_mask: vk.ImageAspectFlags,
+) !gpu.Image {
     const draw_image_extent: vk.Extent3D = .{
         .width = extent.width,
         .height = extent.height,
         .depth = 1,
     };
 
-    const usage: vk.ImageUsageFlags = .{
-        .transfer_src = true,
-        .transfer_dst = true,
-        .storage = true,
-        .color_attachment = true,
-    };
     const image_info = vkinit.imageCreateInfo(format, usage, draw_image_extent);
 
     const alloc_info: vma.AllocationCreateInfo = .{
@@ -628,7 +612,7 @@ fn createDrawImage(gfx: *const Gfx, format: vk.Format, extent: vk.Extent2D) !gpu
     const image, const allocation = try gfx.vma.createImage(&image_info, &alloc_info, null);
     errdefer gfx.vma.destroyImage(image, allocation);
 
-    const view_info = vkinit.imageViewCreateInfo(image, format, .{ .color = true });
+    const view_info = vkinit.imageViewCreateInfo(image, format, aspect_mask);
     const view = try gfx.device.createImageView(&view_info, null);
 
     return .{
@@ -689,19 +673,19 @@ fn transitionImage(
     image: vk.Image,
     current_layout: vk.ImageLayout,
     new_layout: vk.ImageLayout,
-    dst_stage_mask: vk.AccessFlags2,
+    aspect_mask: vk.ImageAspectFlags,
 ) void {
-    const is_depth = new_layout == .depth_attachment_optimal;
-    const aspect_mask: vk.ImageAspectFlags = .{
-        .depth = is_depth,
-        .color = !is_depth,
+    const is_present_src = new_layout == .present_src_khr;
+    const dst_access_mask: vk.AccessFlags2 = .{
+        .memory_read = !is_present_src,
+        .memory_write = !is_present_src,
     };
 
     const image_barrier: vk.ImageMemoryBarrier2 = .{
         .src_stage_mask = .{ .all_commands = true },
         .src_access_mask = .{ .memory_write = true },
         .dst_stage_mask = .{ .all_commands = true },
-        .dst_access_mask = dst_stage_mask,
+        .dst_access_mask = dst_access_mask,
         .old_layout = current_layout,
         .new_layout = new_layout,
         .image = image,

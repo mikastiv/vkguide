@@ -1,9 +1,9 @@
 const std = @import("std");
 const vk = @import("vulkan");
 
-pub fn imageSubresourceRange(aspect_flags: vk.ImageAspectFlags) vk.ImageSubresourceRange {
+pub fn imageSubresourceRange(aspect_mask: vk.ImageAspectFlags) vk.ImageSubresourceRange {
     return .{
-        .aspect_mask = aspect_flags,
+        .aspect_mask = aspect_mask,
         .base_mip_level = 0,
         .level_count = vk.REMAINING_MIP_LEVELS,
         .base_array_layer = 0,
@@ -76,7 +76,7 @@ pub fn imageCreateInfo(
 pub fn imageViewCreateInfo(
     image: vk.Image,
     format: vk.Format,
-    aspect_flags: vk.ImageAspectFlags,
+    aspect_mask: vk.ImageAspectFlags,
 ) vk.ImageViewCreateInfo {
     return .{
         .image = image,
@@ -89,7 +89,7 @@ pub fn imageViewCreateInfo(
             .a = .identity,
         },
         .subresource_range = .{
-            .aspect_mask = aspect_flags,
+            .aspect_mask = aspect_mask,
             .base_mip_level = 0,
             .level_count = 1,
             .base_array_layer = 0,
@@ -114,7 +114,11 @@ pub fn renderingAttachmentInfo(
     };
 }
 
-pub fn renderingInfo(extent: vk.Extent2D, color_attachment: *const vk.RenderingAttachmentInfo) vk.RenderingInfo {
+pub fn renderingInfo(
+    extent: vk.Extent2D,
+    color_attachment: *const vk.RenderingAttachmentInfo,
+    depth_attachment: ?*const vk.RenderingAttachmentInfo,
+) vk.RenderingInfo {
     return .{
         .render_area = .{
             .offset = .{ .x = 0, .y = 0 },
@@ -124,6 +128,7 @@ pub fn renderingInfo(extent: vk.Extent2D, color_attachment: *const vk.RenderingA
         .view_mask = 0,
         .color_attachment_count = 1,
         .p_color_attachments = @ptrCast(color_attachment),
+        .p_depth_attachment = depth_attachment,
     };
 }
 

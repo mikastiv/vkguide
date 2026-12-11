@@ -326,6 +326,10 @@ pub const PipelineCreateSettings = struct {
     front_face: vk.FrontFace,
     format: vk.Format,
     depth_format: vk.Format,
+    depth_write_enable: vk.Bool32,
+    depth_compare_op: vk.CompareOp,
+    blend_enable: vk.Bool32,
+    blend_mode: enum { additive, alpha_blend },
     vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT,
     fragment_mappings: []const vk.DescriptorSetAndBindingMappingEXT,
 };
@@ -393,10 +397,41 @@ pub fn createGraphicsPipeline(gfx: *const Gfx, settings: PipelineCreateSettings)
         .alpha_to_one_enable = .false,
     };
 
+    const depth_stencil_info: vk.PipelineDepthStencilStateCreateInfo = .{
+        .depth_test_enable = .true,
+        .depth_write_enable = settings.depth_write_enable,
+        .depth_compare_op = settings.depth_compare_op,
+        .depth_bounds_test_enable = .false,
+        .stencil_test_enable = .false,
+        .front = .{
+            .fail_op = .keep,
+            .pass_op = .keep,
+            .depth_fail_op = .keep,
+            .compare_op = .never,
+            .compare_mask = 0,
+            .write_mask = 0,
+            .reference = 0,
+        },
+        .back = .{
+            .fail_op = .keep,
+            .pass_op = .keep,
+            .depth_fail_op = .keep,
+            .compare_op = .never,
+            .compare_mask = 0,
+            .write_mask = 0,
+            .reference = 0,
+        },
+        .min_depth_bounds = 0,
+        .max_depth_bounds = 1,
+    };
+
     const color_blend_attachment: vk.PipelineColorBlendAttachmentState = .{
-        .blend_enable = .false,
+        .blend_enable = settings.blend_enable,
         .src_color_blend_factor = .src_alpha,
-        .dst_color_blend_factor = .one_minus_src_alpha,
+        .dst_color_blend_factor = switch (settings.blend_mode) {
+            .additive => .one,
+            .alpha_blend => .one_minus_src_alpha,
+        },
         .color_blend_op = .add,
         .src_alpha_blend_factor = .one,
         .dst_alpha_blend_factor = .one_minus_src_alpha,
@@ -440,7 +475,7 @@ pub fn createGraphicsPipeline(gfx: *const Gfx, settings: PipelineCreateSettings)
         .p_viewport_state = &viewport_state_info,
         .p_rasterization_state = &rasterizer_info,
         .p_multisample_state = &multisample_info,
-        .p_depth_stencil_state = null,
+        .p_depth_stencil_state = &depth_stencil_info,
         .p_color_blend_state = &color_blend_info,
         .p_dynamic_state = &dynamic_state_info,
         .subpass = 0,
