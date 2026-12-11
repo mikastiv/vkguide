@@ -10,10 +10,11 @@ pub const Entry = union(enum) {
     semaphore: vk.Semaphore,
     image: vk.Image,
     image_view: vk.ImageView,
-    gpu_image: gpu.Image,
     pipeline: vk.Pipeline,
     descriptor_pool: vk.DescriptorPool,
     gpu_buffer: gpu.Buffer,
+    gpu_image: gpu.Image,
+    sampler: vk.Sampler,
 };
 
 gpa: std.mem.Allocator,
@@ -39,13 +40,11 @@ pub fn flush(self: *DeletionQueue, gfx: *const Gfx) void {
             .semaphore => |semaphore| gfx.device.destroySemaphore(semaphore, null),
             .image => |image| gfx.device.destroyImage(image, null),
             .image_view => |view| gfx.device.destroyImageView(view, null),
-            .gpu_image => |image| {
-                gfx.device.destroyImageView(image.view, null);
-                gfx.vma.destroyImage(image.handle, image.allocation);
-            },
             .pipeline => |pipeline| gfx.device.destroyPipeline(pipeline, null),
             .descriptor_pool => |pool| gfx.device.destroyDescriptorPool(pool, null),
-            .gpu_buffer => |buffer| gfx.vma.destroyBuffer(buffer.handle, buffer.allocation),
+            .gpu_buffer => |buffer| buffer.deinit(gfx),
+            .gpu_image => |image| image.deinit(gfx),
+            .sampler => |sampler| gfx.device.destroySampler(sampler, null),
         }
     }
 

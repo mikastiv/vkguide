@@ -141,6 +141,7 @@ pub const Image = struct {
         format: vk.Format,
         extent: vk.Extent2D,
         usage: vk.ImageUsageFlags,
+        mipmapped: bool,
     ) !Image {
         const draw_image_extent: vk.Extent3D = .{
             .width = extent.width,
@@ -148,7 +149,10 @@ pub const Image = struct {
             .depth = 1,
         };
 
-        const image_info = vkinit.imageCreateInfo(format, usage, draw_image_extent);
+        var image_info = vkinit.imageCreateInfo(format, usage, draw_image_extent);
+        if (mipmapped) {
+            image_info.mip_levels = std.math.log2_int(u32, @max(extent.width, extent.height));
+        }
 
         const alloc_info: vma.AllocationCreateInfo = .{
             .usage = .auto,
@@ -160,9 +164,14 @@ pub const Image = struct {
         const image, const allocation = try gfx.vma.createImage(&image_info, &alloc_info, null);
         errdefer gfx.vma.destroyImage(image, allocation);
 
-        const is_depth = format == .d32_sfloat;
-        const aspect_mask: vk.ImageAspectFlags = .{ .color = !is_depth, .depth = is_depth };
-        const view_info = vkinit.imageViewCreateInfo(image, format, aspect_mask);
+        var aspect_mask: vk.ImageAspectFlags = .{ .color = true };
+        if (format == .d32_sfloat) {
+            aspect_mask = .{ .depth = true };
+        }
+
+        var view_info = vkinit.imageViewCreateInfo(image, format, aspect_mask);
+        view_info.subresource_range.level_count = image_info.mip_levels;
+
         const view = try gfx.device.createImageView(&view_info, null);
 
         return .{
@@ -175,11 +184,103 @@ pub const Image = struct {
         };
     }
 
+    pub fn initWithData(
+        gfx: *const Gfx,
+        format: vk.Format,
+        extent: vk.Extent2D,
+        usage: vk.ImageUsageFlags,
+        mipmapped: bool,
+        imm: *const ImmediateContext,
+        data: []const u8,
+    ) !Image {
+        const staging: Buffer = try .init(gfx, data.len, 0, .{ .transfer_src = true }, .auto, true);
+        defer staging.deinit(gfx);
+
+        try staging.mapCopyData(gfx, data, 0);
+
+        const image: Image = try .init(gfx, format, extent, usage.merge(.{ .transfer_dst = true, .transfer_src = true }), mipmapped);
+        errdefer image.deinit(gfx);
+
+        const ctx: struct {
+            buffer: vk.Buffer,
+            image: vk.Image,
+            extent: vk.Extent2D,
+
+            pub fn record(ctx: @This(), cmd: CommandBuffer) void {
+                transitionImage(cmd, ctx.image, .undefined, .general, .{ .color = true });
+
+                const copy_region: vk.BufferImageCopy = .{
+                    .buffer_offset = 0,
+                    .buffer_row_length = 0,
+                    .buffer_image_height = 0,
+                    .image_subresource = .{
+                        .aspect_mask = .{ .color = true },
+                        .mip_level = 0,
+                        .base_array_layer = 0,
+                        .layer_count = 1,
+                    },
+                    .image_offset = .{
+                        .x = 0,
+                        .y = 0,
+                        .z = 0,
+                    },
+                    .image_extent = .{
+                        .width = ctx.extent.width,
+                        .height = ctx.extent.height,
+                        .depth = 1,
+                    },
+                };
+
+                cmd.copyBufferToImage(ctx.buffer, ctx.image, .general, @ptrCast(&copy_region));
+
+                transitionImage(cmd, ctx.image, .general, .general, .{ .color = true });
+            }
+        } = .{ .buffer = staging.handle, .image = image.handle, .extent = extent };
+
+        try imm.submit(gfx, ctx);
+
+        return image;
+    }
+
     pub fn deinit(self: *const Image, gfx: *const Gfx) void {
         gfx.device.destroyImageView(self.view, null);
         gfx.vma.destroyImage(self.handle, self.allocation);
     }
 };
+
+pub fn transitionImage(
+    cmd: CommandBuffer,
+    image: vk.Image,
+    current_layout: vk.ImageLayout,
+    new_layout: vk.ImageLayout,
+    aspect_mask: vk.ImageAspectFlags,
+) void {
+    const is_present_src = new_layout == .present_src_khr;
+    const dst_access_mask: vk.AccessFlags2 = .{
+        .memory_read = !is_present_src,
+        .memory_write = !is_present_src,
+    };
+
+    const image_barrier: vk.ImageMemoryBarrier2 = .{
+        .src_stage_mask = .{ .all_commands = true },
+        .src_access_mask = .{ .memory_write = true },
+        .dst_stage_mask = .{ .all_commands = true },
+        .dst_access_mask = dst_access_mask,
+        .old_layout = current_layout,
+        .new_layout = new_layout,
+        .image = image,
+        .subresource_range = vkinit.imageSubresourceRange(aspect_mask),
+        .src_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
+        .dst_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
+    };
+
+    const dependency_info: vk.DependencyInfo = .{
+        .image_memory_barrier_count = 1,
+        .p_image_memory_barriers = @ptrCast(&image_barrier),
+    };
+
+    cmd.pipelineBarrier2(&dependency_info);
+}
 
 pub const DescriptorHeap = struct {
     buffer: Buffer,

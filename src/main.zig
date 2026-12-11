@@ -23,6 +23,7 @@ const Gltf = mksv.Gltf;
 const Vec2 = math.Vec2;
 const Vec3 = math.Vec3;
 const Vec4 = math.Vec4;
+const Rgba = mksv.image.Rgba;
 
 const debug_mode = builtin.mode == .debug;
 const frame_overlap = 2;
@@ -74,11 +75,11 @@ pub fn main(init: std.process.Init) !void {
         .color_attachment = true,
     };
 
-    const draw_image: gpu.Image = try .init(&gfx, .r16g16b16a16_sfloat, draw_image_extent, draw_image_usage);
+    const draw_image: gpu.Image = try .init(&gfx, .r16g16b16a16_sfloat, draw_image_extent, draw_image_usage, false);
     try main_deletion_queue.push(.{ .gpu_image = draw_image });
 
     const depth_image_usage: vk.ImageUsageFlags = .{ .depth_stencil_attachment = true };
-    const depth_image: gpu.Image = try .init(&gfx, .d32_sfloat, draw_image_extent, depth_image_usage);
+    const depth_image: gpu.Image = try .init(&gfx, .d32_sfloat, draw_image_extent, depth_image_usage, false);
     try main_deletion_queue.push(.{ .gpu_image = depth_image });
 
     var frames: [frame_overlap]FrameData = .{
@@ -212,8 +213,62 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    const white_image: gpu.Image = try .initWithData(
+        &gfx,
+        .r8g8b8a8_unorm,
+        .{ .width = 1, .height = 1 },
+        .{ .sampled = true },
+        false,
+        &imm,
+        std.mem.asBytes(&Rgba.white),
+    );
+    try main_deletion_queue.push(.{ .gpu_image = white_image });
+
+    const grey_image: gpu.Image = try .initWithData(
+        &gfx,
+        .r8g8b8a8_unorm,
+        .{ .width = 1, .height = 1 },
+        .{ .sampled = true },
+        false,
+        &imm,
+        std.mem.asBytes(&Rgba.grey),
+    );
+    try main_deletion_queue.push(.{ .gpu_image = grey_image });
+
+    const black_image: gpu.Image = try .initWithData(
+        &gfx,
+        .r8g8b8a8_unorm,
+        .{ .width = 1, .height = 1 },
+        .{ .sampled = true },
+        false,
+        &imm,
+        std.mem.asBytes(&Rgba.black),
+    );
+    try main_deletion_queue.push(.{ .gpu_image = black_image });
+
+    const checkerboard_size = 16;
+    const checkerboard = checkerboardTexture(checkerboard_size, .magenta, .black);
+    const checkerboard_image: gpu.Image = try .initWithData(
+        &gfx,
+        .r8g8b8a8_unorm,
+        .{ .width = checkerboard_size, .height = checkerboard_size },
+        .{ .sampled = true },
+        false,
+        &imm,
+        std.mem.asBytes(&checkerboard),
+    );
+    try main_deletion_queue.push(.{ .gpu_image = checkerboard_image });
+
     const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
     defer imgui_ctx.deinit();
+
+    var sampler_info = vkinit.samplerCreateInfo(.nearest);
+    const default_nearest_sampler = try gfx.device.createSampler(&sampler_info, null);
+    try main_deletion_queue.push(.{ .sampler = default_nearest_sampler });
+
+    sampler_info = vkinit.samplerCreateInfo(.linear);
+    const default_linear_sampler = try gfx.device.createSampler(&sampler_info, null);
+    try main_deletion_queue.push(.{ .sampler = default_linear_sampler });
 
     var scene_data = std.mem.zeroes(gpu.SceneData);
     var render_scale: f32 = 1.0;
@@ -269,6 +324,7 @@ pub fn main(init: std.process.Init) !void {
 
         const render_semaphore = render_semaphores[image_index];
         const effect = &background_effects.items[current_background_effect];
+        const swapchain_image = swapchain.images[image_index];
 
         try scene_data_buffer.mapCopyData(&gfx, std.mem.asBytes(&scene_data), 0);
 
@@ -300,26 +356,26 @@ pub fn main(init: std.process.Init) !void {
         const cmd_begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit = true } };
         try cmd.beginCommandBuffer(&cmd_begin_info);
 
-        transitionImage(cmd, draw_image.handle, .undefined, .general, .{ .color = true });
+        gpu.transitionImage(cmd, draw_image.handle, .undefined, .general, .{ .color = true });
 
         drawBackground(cmd, compute_resource_heap.bind_info, draw_extent, effect);
 
-        transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
-        transitionImage(cmd, depth_image.handle, .undefined, .general, .{ .depth = true });
+        gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
+        gpu.transitionImage(cmd, depth_image.handle, .undefined, .general, .{ .depth = true });
 
         drawGeometry(cmd, mesh_pipeline, draw_image.view, depth_image.view, draw_extent, &test_mesh.?[2], scene_data_buffer.device_address);
         drawGeometry(cmd, mesh_pipeline, draw_image.view, depth_image.view, draw_extent, &rectangle_mesh, scene_data_buffer.device_address);
 
-        transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
-        transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{ .color = true });
+        gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
+        gpu.transitionImage(cmd, swapchain_image, .undefined, .general, .{ .color = true });
 
         copyImageToImage(cmd, draw_image.handle, swapchain.images[image_index], draw_extent, swapchain.extent);
 
-        transitionImage(cmd, swapchain.images[image_index], .general, .general, .{ .color = true });
+        gpu.transitionImage(cmd, swapchain_image, .general, .general, .{ .color = true });
 
         drawImGui(cmd, swapchain.image_views[image_index], swapchain.extent);
 
-        transitionImage(cmd, swapchain.images[image_index], .general, .present_src_khr, .{ .color = true });
+        gpu.transitionImage(cmd, swapchain_image, .general, .present_src_khr, .{ .color = true });
 
         try cmd.endCommandBuffer();
 
@@ -637,39 +693,6 @@ fn copyImageToImage(
     cmd.blitImage2(&blit_info);
 }
 
-fn transitionImage(
-    cmd: CommandBuffer,
-    image: vk.Image,
-    current_layout: vk.ImageLayout,
-    new_layout: vk.ImageLayout,
-    aspect_mask: vk.ImageAspectFlags,
-) void {
-    const is_present_src = new_layout == .present_src_khr;
-    const dst_access_mask: vk.AccessFlags2 = .{
-        .memory_read = !is_present_src,
-        .memory_write = !is_present_src,
-    };
-
-    const image_barrier: vk.ImageMemoryBarrier2 = .{
-        .src_stage_mask = .{ .all_commands = true },
-        .src_access_mask = .{ .memory_write = true },
-        .dst_stage_mask = .{ .all_commands = true },
-        .dst_access_mask = dst_access_mask,
-        .old_layout = current_layout,
-        .new_layout = new_layout,
-        .image = image,
-        .subresource_range = vkinit.imageSubresourceRange(aspect_mask),
-        .src_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
-        .dst_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
-    };
-
-    const dependency_info: vk.DependencyInfo = .{
-        .image_memory_barrier_count = 1,
-        .p_image_memory_barriers = @ptrCast(&image_barrier),
-    };
-    cmd.pipelineBarrier2(&dependency_info);
-}
-
 fn beginFrame(
     gfx: *const Gfx,
     swapchain: *const Swapchain,
@@ -721,4 +744,15 @@ fn endFrame(
 
     const submit = vkinit.submitInfo(&cmd_info, @ptrCast(&wait_info), &signal_infos);
     try gfx.gfx_queue.submit2(@ptrCast(&submit), .null);
+}
+
+fn checkerboardTexture(comptime size: usize, comptime color_a: Rgba, comptime color_b: Rgba) [size * size]Rgba {
+    var result: [size * size]Rgba = @splat(.black);
+    for (0..size) |y| {
+        for (0..size) |x| {
+            const cond = (x % 2 != 0) ^ (y % 2 != 0);
+            result[y * size + x] = if (cond) color_a else color_b;
+        }
+    }
+    return result;
 }

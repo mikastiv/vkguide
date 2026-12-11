@@ -29,8 +29,8 @@
             .hash = "N-V-__8AAC1ZbAIG2kVq3iPpAWaOlDTQ3MOyOyQQR0o_-9ez",
         },
         .mksv = .{
-            .url = "git+https://codeberg.org/mikastiv/mksv#8cd94fc9543123f392413aad4966fc6a68f52cf3",
-            .hash = "mksv-0.0.1-SesxeBxYAQD2JlVxr9X0RcZvZIsPCKTeBkYFMuLLyIW8",
+            .url = "git+https://codeberg.org/mikastiv/mksv#583e92711b913c52af6e16430b2c92710399abc1",
+            .hash = "mksv-0.0.1-SesxeDhZAQBehaUvO3vXSijcK8VmG46qe62nrKlJeTof",
         },
     },
     .paths = .{
