@@ -3,6 +3,7 @@ const vk = @import("vulkan");
 const vma = @import("vma");
 const math = @import("math.zig");
 const assert = std.debug.assert;
+const vkinit = @import("vkinit.zig");
 
 const Gfx = @import("Gfx.zig");
 const ImmediateContext = @import("ImmediateContext.zig");
@@ -17,15 +18,6 @@ pub const Vertex = extern struct {
     normal: Vec3,
     uv: Vec2,
     color: Vec4,
-};
-
-pub const Image = struct {
-    handle: vk.Image,
-    view: vk.ImageView,
-    view_info: vk.ImageViewCreateInfo,
-    allocation: vma.Allocation,
-    extent: vk.Extent3D,
-    format: vk.Format,
 };
 
 pub const ComputePushConstants = extern struct {
@@ -133,6 +125,59 @@ pub const Buffer = struct {
         const slice = ptr[offset..][0..self.size];
 
         @memcpy(slice[0..data.len], data);
+    }
+};
+
+pub const Image = struct {
+    handle: vk.Image,
+    view: vk.ImageView,
+    view_info: vk.ImageViewCreateInfo,
+    allocation: vma.Allocation,
+    extent: vk.Extent3D,
+    format: vk.Format,
+
+    pub fn init(
+        gfx: *const Gfx,
+        format: vk.Format,
+        extent: vk.Extent2D,
+        usage: vk.ImageUsageFlags,
+    ) !Image {
+        const draw_image_extent: vk.Extent3D = .{
+            .width = extent.width,
+            .height = extent.height,
+            .depth = 1,
+        };
+
+        const image_info = vkinit.imageCreateInfo(format, usage, draw_image_extent);
+
+        const alloc_info: vma.AllocationCreateInfo = .{
+            .usage = .auto,
+            .required_flags = .{ .device_local = true },
+            .memory_type_bits = 0,
+            .priority = 0,
+            .min_alignment = 0,
+        };
+        const image, const allocation = try gfx.vma.createImage(&image_info, &alloc_info, null);
+        errdefer gfx.vma.destroyImage(image, allocation);
+
+        const is_depth = format == .d32_sfloat;
+        const aspect_mask: vk.ImageAspectFlags = .{ .color = !is_depth, .depth = is_depth };
+        const view_info = vkinit.imageViewCreateInfo(image, format, aspect_mask);
+        const view = try gfx.device.createImageView(&view_info, null);
+
+        return .{
+            .handle = image,
+            .view = view,
+            .view_info = view_info,
+            .allocation = allocation,
+            .extent = draw_image_extent,
+            .format = format,
+        };
+    }
+
+    pub fn deinit(self: *const Image, gfx: *const Gfx) void {
+        gfx.device.destroyImageView(self.view, null);
+        gfx.vma.destroyImage(self.handle, self.allocation);
     }
 };
 

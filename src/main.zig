@@ -74,11 +74,11 @@ pub fn main(init: std.process.Init) !void {
         .color_attachment = true,
     };
 
-    const draw_image = try createImage(&gfx, .r16g16b16a16_sfloat, draw_image_extent, draw_image_usage, .{ .color = true });
+    const draw_image: gpu.Image = try .init(&gfx, .r16g16b16a16_sfloat, draw_image_extent, draw_image_usage);
     try main_deletion_queue.push(.{ .gpu_image = draw_image });
 
     const depth_image_usage: vk.ImageUsageFlags = .{ .depth_stencil_attachment = true };
-    const depth_image = try createImage(&gfx, .d32_sfloat, draw_image_extent, depth_image_usage, .{ .depth = true });
+    const depth_image: gpu.Image = try .init(&gfx, .d32_sfloat, draw_image_extent, depth_image_usage);
     try main_deletion_queue.push(.{ .gpu_image = depth_image });
 
     var frames: [frame_overlap]FrameData = .{
@@ -592,44 +592,6 @@ fn loadGltfMeshes(
     }
 
     return try meshes.toOwnedSlice(gpa);
-}
-
-fn createImage(
-    gfx: *const Gfx,
-    format: vk.Format,
-    extent: vk.Extent2D,
-    usage: vk.ImageUsageFlags,
-    aspect_mask: vk.ImageAspectFlags,
-) !gpu.Image {
-    const draw_image_extent: vk.Extent3D = .{
-        .width = extent.width,
-        .height = extent.height,
-        .depth = 1,
-    };
-
-    const image_info = vkinit.imageCreateInfo(format, usage, draw_image_extent);
-
-    const alloc_info: vma.AllocationCreateInfo = .{
-        .usage = .auto,
-        .required_flags = .{ .device_local = true },
-        .memory_type_bits = 0,
-        .priority = 0,
-        .min_alignment = 0,
-    };
-    const image, const allocation = try gfx.vma.createImage(&image_info, &alloc_info, null);
-    errdefer gfx.vma.destroyImage(image, allocation);
-
-    const view_info = vkinit.imageViewCreateInfo(image, format, aspect_mask);
-    const view = try gfx.device.createImageView(&view_info, null);
-
-    return .{
-        .handle = image,
-        .view = view,
-        .view_info = view_info,
-        .allocation = allocation,
-        .extent = draw_image_extent,
-        .format = format,
-    };
 }
 
 fn copyImageToImage(
