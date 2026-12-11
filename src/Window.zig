@@ -7,8 +7,6 @@ const assert = std.debug.assert;
 const Window = @This();
 
 handle: *sdl.SDL_Window,
-width: u32,
-height: u32,
 
 pub fn init(title: [:0]const u8, width: u32, height: u32) !Window {
     const handle = sdl.SDL_CreateWindow(
@@ -21,11 +19,7 @@ pub fn init(title: [:0]const u8, width: u32, height: u32) !Window {
         return error.CreateWindowFailed;
     };
 
-    return .{
-        .handle = handle,
-        .width = width,
-        .height = height,
-    };
+    return .{ .handle = handle };
 }
 
 pub fn deinit(self: *const Window) void {

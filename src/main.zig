@@ -45,41 +45,40 @@ pub fn main(init: std.process.Init) !void {
 
     const width = 1700;
     const height = 900;
+
     var window: Window = try .init("Vulkan Engine", width, height);
     defer window.deinit();
+
+    const display_id = sdl.SDL_GetDisplayForWindow(window.handle);
+    const display_mode = sdl.SDL_GetCurrentDisplayMode(display_id);
+    log.info("resolution: {d}x{d}", .{ display_mode.*.w, display_mode.*.h });
 
     const gfx: Gfx = try .init(static_allocator, &window, debug_mode);
     defer gfx.deinit(static_allocator, debug_mode);
 
-    var swapchain: Swapchain = try .init(
-        gpa,
-        gfx.instance,
-        gfx.device,
-        gfx.physical_device,
-        gfx.graphics_queue_family_index,
-        gfx.present_queue_family_index,
-        gfx.surface,
-        width,
-        height,
-        .null,
-    );
-    defer swapchain.deinit(gpa, gfx.device);
+    var swapchain: Swapchain = try .init(gpa, &gfx, width, height, null);
+    defer swapchain.deinit(gpa, &gfx);
 
     var main_deletion_queue: DeletionQueue = .init(gpa);
     defer main_deletion_queue.deinit();
     defer main_deletion_queue.flush(&gfx);
 
+    const draw_image_extent: vk.Extent2D = .{
+        .width = @intCast(display_mode.*.w),
+        .height = @intCast(display_mode.*.h),
+    };
     const draw_image_usage: vk.ImageUsageFlags = .{
         .transfer_src = true,
         .transfer_dst = true,
         .storage = true,
         .color_attachment = true,
     };
-    const draw_image = try createImage(&gfx, .r16g16b16a16_sfloat, swapchain.extent, draw_image_usage, .{ .color = true });
+
+    const draw_image = try createImage(&gfx, .r16g16b16a16_sfloat, draw_image_extent, draw_image_usage, .{ .color = true });
     try main_deletion_queue.push(.{ .gpu_image = draw_image });
 
     const depth_image_usage: vk.ImageUsageFlags = .{ .depth_stencil_attachment = true };
-    const depth_image = try createImage(&gfx, .d32_sfloat, swapchain.extent, depth_image_usage, .{ .depth = true });
+    const depth_image = try createImage(&gfx, .d32_sfloat, draw_image_extent, depth_image_usage, .{ .depth = true });
     try main_deletion_queue.push(.{ .gpu_image = depth_image });
 
     var frames: [frame_overlap]FrameData = .{
@@ -227,11 +226,12 @@ pub fn main(init: std.process.Init) !void {
     const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
     defer imgui_ctx.deinit();
 
+    var render_scale: f32 = 1.0;
     var draw_extent: vk.Extent2D = .{ .width = draw_image.extent.width, .height = draw_image.extent.height };
     var frame_number: u64 = 0;
     var current_frame: u64 = 0;
     var next_signal_value: u64 = frame_overlap + 1;
-    var recreate_swapchain = false;
+    var resize_requested = false;
     var stop_rendering = false;
     var running = true;
     while (running) {
@@ -241,6 +241,7 @@ pub fn main(init: std.process.Init) !void {
                 sdl.SDL_EVENT_QUIT => running = false,
                 sdl.SDL_EVENT_WINDOW_MINIMIZED => stop_rendering = true,
                 sdl.SDL_EVENT_WINDOW_RESTORED => stop_rendering = false,
+                sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => resize_requested = true,
                 else => {},
             }
 
@@ -252,6 +253,20 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
 
+        if (resize_requested) {
+            try gfx.device.deviceWaitIdle();
+
+            const w, const h = window.getSize();
+            swapchain = try .init(gpa, &gfx, w, h, swapchain);
+
+            resize_requested = false;
+        }
+
+        draw_extent.width = @min(swapchain.extent.width, draw_image.extent.width);
+        draw_extent.height = @min(swapchain.extent.height, draw_image.extent.height);
+        draw_extent.width = @trunc(@as(f32, @floatFromInt(draw_extent.width)) * render_scale);
+        draw_extent.height = @trunc(@as(f32, @floatFromInt(draw_extent.height)) * render_scale);
+
         const frame = &frames[current_frame];
         const image_index = try beginFrame(
             &gfx,
@@ -259,7 +274,7 @@ pub fn main(init: std.process.Init) !void {
             frame.swapchain_semaphore,
             timeline_semaphore,
             next_signal_value,
-            &recreate_swapchain,
+            &resize_requested,
         ) orelse continue;
 
         const render_semaphore = render_semaphores[image_index];
@@ -271,6 +286,8 @@ pub fn main(init: std.process.Init) !void {
         imgui.igNewFrame();
 
         if (imgui.igBegin("background", null, 0)) {
+            _ = imgui.igSliderFloat("Render Scale", &render_scale, 0.3, 1.0, null, 0);
+
             imgui.igText("Selected effect: %s", effect.name.ptr);
 
             _ = imgui.igSliderInt("Effect Index", @ptrCast(&current_background_effect), 0, @intCast(background_effects.items.len - 1), null, 0);
@@ -288,9 +305,6 @@ pub fn main(init: std.process.Init) !void {
 
         try gfx.device.resetCommandPool(frames[current_frame].command_pool, .{});
         const cmd = frames[current_frame].command_buffer;
-
-        draw_extent.width = draw_image.extent.width;
-        draw_extent.height = draw_image.extent.height;
 
         const cmd_begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit = true } };
         try cmd.beginCommandBuffer(&cmd_begin_info);
@@ -335,14 +349,14 @@ pub fn main(init: std.process.Init) !void {
         const present_result = gfx.gfx_queue.presentKHR(&present_info) catch |err|
             switch (err) {
                 error.OutOfDateKHR => {
-                    recreate_swapchain = true;
+                    resize_requested = true;
                     break;
                 },
                 else => return err,
             };
 
         if (present_result == .suboptimal_khr) {
-            recreate_swapchain = true;
+            resize_requested = true;
         }
     }
 
