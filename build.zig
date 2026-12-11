@@ -65,6 +65,7 @@ pub fn build(b: *std.Build) void {
     addBentoShader(b, exe, module_dir, "src/shaders/colored_triangle.vert.bento", "shader.colored_triangle.vert", optimize_shaders);
     addBentoShader(b, exe, module_dir, "src/shaders/colored_triangle.frag.bento", "shader.colored_triangle.frag", optimize_shaders);
     addBentoShader(b, exe, module_dir, "src/shaders/colored_triangle_mesh.vert.bento", "shader.colored_triangle_mesh.vert", optimize_shaders);
+    addBentoShader(b, exe, module_dir, "src/shaders/tex_image.frag.bento", "shader.tex_image.frag", optimize_shaders);
 }
 
 fn buildImGui(

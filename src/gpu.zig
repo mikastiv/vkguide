@@ -31,6 +31,7 @@ pub const DrawPushConstants = extern struct {
     world_matrix: Mat4,
     vertex_buffer: vk.DeviceAddress,
     scene_data_buffer: vk.DeviceAddress,
+    texture_base_slot: u32,
 };
 
 pub const SceneData = extern struct {
@@ -63,6 +64,21 @@ pub const ComputeEffect = struct {
     name: [:0]const u8,
     pipeline: vk.Pipeline,
     data: ComputePushConstants,
+};
+
+pub const Sampler = struct {
+    handle: vk.Sampler,
+    info: vk.SamplerCreateInfo,
+
+    pub fn init(gfx: *const Gfx, filter: vk.Filter) !Sampler {
+        const sampler_info = vkinit.samplerCreateInfo(filter);
+        const sampler = try gfx.device.createSampler(&sampler_info, null);
+
+        return .{
+            .handle = sampler,
+            .info = sampler_info,
+        };
+    }
 };
 
 pub const Buffer = struct {
@@ -336,6 +352,25 @@ pub const DescriptorHeap = struct {
         return resource_heap;
     }
 
+    pub fn initSampler(
+        gfx: *const Gfx,
+        data_size: vk.DeviceSize,
+        heap_properties: *const vk.PhysicalDeviceDescriptorHeapPropertiesEXT,
+    ) !DescriptorHeap {
+        const alignment = heap_properties.sampler_descriptor_alignment;
+
+        const sampler_heap: DescriptorHeap = try .init(
+            gfx,
+            data_size,
+            alignment,
+            heap_properties.sampler_heap_alignment,
+            heap_properties.min_sampler_heap_reserved_range,
+            heap_properties.max_sampler_heap_size,
+        );
+
+        return sampler_heap;
+    }
+
     pub fn deinit(self: *const DescriptorHeap, gfx: *const Gfx) void {
         gfx.vma.destroyBuffer(self.buffer.handle, self.buffer.allocation);
     }
@@ -351,9 +386,8 @@ pub const DescriptorHeap = struct {
         view_info: *const vk.ImageViewCreateInfo,
         layout: vk.ImageLayout,
         descriptor_type: vk.DescriptorType,
-        slot: u32,
-        stride: vk.DeviceSize,
-        size: vk.DeviceSize,
+        descriptor_slot: u32,
+        descriptor_size: vk.DeviceSize,
     ) !void {
         const bytes = try self.map(gfx);
         defer gfx.vma.unmapMemory(self.buffer.allocation);
@@ -367,10 +401,27 @@ pub const DescriptorHeap = struct {
             .data = .{ .p_image = &image_info },
         };
         const image_descriptor: vk.HostAddressRangeEXT = .{
-            .address = bytes.ptr + slot * stride,
-            .size = size,
+            .address = bytes.ptr + descriptor_slot * descriptor_size,
+            .size = descriptor_size,
         };
         try gfx.device.writeResourceDescriptorsEXT(@ptrCast(&resource), @ptrCast(&image_descriptor));
+    }
+
+    pub fn writeSampler(
+        self: *const DescriptorHeap,
+        gfx: *const Gfx,
+        sampler: *const vk.SamplerCreateInfo,
+        descriptor_slot: u32,
+        descriptor_size: vk.DeviceSize,
+    ) !void {
+        const bytes = try self.map(gfx);
+        defer gfx.vma.unmapMemory(self.buffer.allocation);
+
+        const sampler_descriptor: vk.HostAddressRangeEXT = .{
+            .address = bytes.ptr + descriptor_slot * descriptor_size,
+            .size = descriptor_size,
+        };
+        try gfx.device.writeSamplerDescriptorsEXT(@ptrCast(sampler), @ptrCast(&sampler_descriptor));
     }
 };
 
@@ -388,6 +439,24 @@ pub fn heapPushAddressMapping(
         .source = .push_address_ext,
         .source_data = .{
             .push_address_offset = offset,
+        },
+    };
+}
+
+pub fn heapPushDataMapping(
+    set: u32,
+    binding: u32,
+    resource_mask: vk.SpirvResourceTypeFlagsEXT,
+    offset: u32,
+) vk.DescriptorSetAndBindingMappingEXT {
+    return .{
+        .descriptor_set = set,
+        .first_binding = binding,
+        .binding_count = 1,
+        .resource_mask = resource_mask,
+        .source = .push_data_ext,
+        .source_data = .{
+            .push_data_offset = offset,
         },
     };
 }

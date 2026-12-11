@@ -1,0 +1,33 @@
+import std;
+
+[[layout(.Scalar)]]
+struct PushConstants {
+	world_matrix: f32x4x4,
+	vertex_buffer: u64,
+	scene_data_buffer: u64,
+	texture_base_slot: u32,
+}
+
+struct Heaps {
+	[[constant(0), heap]] textures: [array;_][texture;2]f32,
+	[[constant(1), heap]] samplers: [array;_]sampler,
+}
+
+struct Input {
+	...Heaps,
+	[[immediate(0)]] push: PushConstants,
+	[[location(0)]] color: f32x3,
+	[[location(1)]] uv: f32x2,
+}
+
+ struct Output {
+ 	[[color(0)]] rgba: f32x4,
+ }
+
+ [[stage(.Fragment)]]
+ fn main(input: Input) -> Output {
+ 	let texture: [sampled;2]f32 = { input.textures[0], input.samplers[0] };
+
+ 	return { texture.sample(input.uv) };
+ }
+

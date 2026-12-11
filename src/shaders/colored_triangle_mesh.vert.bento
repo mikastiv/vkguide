@@ -13,6 +13,7 @@ struct PushConstants {
 	world_matrix: f32x4x4,
 	vertex_buffer: u64,
 	scene_data_buffer: u64,
+	texture_base_slot: u32,
 }
 
 [[layout(.Scalar)]]
