@@ -38,6 +38,17 @@ pub const ComputePushConstants = extern struct {
 pub const DrawPushConstants = extern struct {
     world_matrix: Mat4,
     vertex_buffer: vk.DeviceAddress,
+    scene_data_buffer: vk.DeviceAddress,
+};
+
+pub const SceneData = extern struct {
+    view: Mat4,
+    proj: Mat4,
+    view_proj: Mat4,
+    ambient_color: Vec4,
+    // w for sun power
+    sunlight_direction: Vec4,
+    sunlight_color: Vec4,
 };
 
 pub const MeshBuffers = struct {
@@ -216,6 +227,48 @@ pub const DescriptorHeap = struct {
         try gfx.device.writeResourceDescriptorsEXT(@ptrCast(&resource), @ptrCast(&image_descriptor));
     }
 };
+
+pub fn heapPushAddressMapping(
+    set: u32,
+    binding: u32,
+    resource_mask: vk.SpirvResourceTypeFlagsEXT,
+    offset: u32,
+) vk.DescriptorSetAndBindingMappingEXT {
+    return .{
+        .descriptor_set = set,
+        .first_binding = binding,
+        .binding_count = 1,
+        .resource_mask = resource_mask,
+        .source = .push_address_ext,
+        .source_data = .{
+            .push_address_offset = offset,
+        },
+    };
+}
+
+pub fn heapConstantOffsetMapping(
+    set: u32,
+    binding: u32,
+    resource_mask: vk.SpirvResourceTypeFlagsEXT,
+    offset: u32,
+    stride: u32,
+) vk.DescriptorSetAndBindingMappingEXT {
+    return .{
+        .descriptor_set = set,
+        .first_binding = binding,
+        .binding_count = 1,
+        .resource_mask = resource_mask,
+        .source = .heap_with_constant_offset_ext,
+        .source_data = .{
+            .constant_offset = .{
+                .heap_offset = offset,
+                .heap_array_stride = stride,
+                .sampler_heap_offset = offset,
+                .sampler_heap_array_stride = stride,
+            },
+        },
+    };
+}
 
 pub fn uploadMesh(
     gfx: *const Gfx,

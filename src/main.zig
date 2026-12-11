@@ -111,23 +111,7 @@ pub fn main(init: std.process.Init) !void {
 
     const heap_properties = gfx.getDescriptorHeapProperties();
 
-    const compute_mapping: vk.DescriptorSetAndBindingMappingEXT = .{
-        .descriptor_set = 1,
-        .first_binding = 0,
-        .binding_count = 1,
-        .resource_mask = .{
-            .read_write_image_ext = true,
-        },
-        .source = .heap_with_constant_offset_ext,
-        .source_data = .{
-            .constant_offset = .{
-                .heap_offset = 0,
-                .heap_array_stride = 0,
-                .sampler_heap_offset = 0,
-                .sampler_heap_array_stride = 0,
-            },
-        },
-    };
+    const compute_mapping = gpu.heapConstantOffsetMapping(1, 0, .{ .read_write_image_ext = true }, 0, 0);
 
     const gradient_pipeline = try gpu.createComputePipeline(&gfx, @alignCast(@embedFile("shader.gradient")), &.{compute_mapping});
     try main_deletion_queue.push(.{ .pipeline = gradient_pipeline });
@@ -160,17 +144,19 @@ pub fn main(init: std.process.Init) !void {
         heap_properties.image_descriptor_size,
     );
 
-    const vertex_mapping: vk.DescriptorSetAndBindingMappingEXT = .{
-        .descriptor_set = 0,
-        .first_binding = 0,
-        .binding_count = 1,
-        .resource_mask = .{
-            .read_write_storage_buffer_ext = true,
-        },
-        .source = .push_address_ext,
-        .source_data = .{
-            .push_address_offset = @offsetOf(gpu.DrawPushConstants, "vertex_buffer"),
-        },
+    const vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
+        gpu.heapPushAddressMapping(
+            0,
+            0,
+            .{ .uniform_buffer_ext = true },
+            @offsetOf(gpu.DrawPushConstants, "scene_data_buffer"),
+        ),
+        gpu.heapPushAddressMapping(
+            0,
+            1,
+            .{ .read_write_storage_buffer_ext = true },
+            @offsetOf(gpu.DrawPushConstants, "vertex_buffer"),
+        ),
     };
     const mesh_pipeline = try gpu.createGraphicsPipeline(&gfx, .{
         .vertex_shader = @alignCast(@embedFile("shader.colored_triangle_mesh.vert")),
@@ -185,13 +171,16 @@ pub fn main(init: std.process.Init) !void {
         .depth_format = depth_image.format,
         .depth_write_enable = .true,
         .depth_compare_op = .greater_or_equal,
-        .vertex_mappings = &.{vertex_mapping},
+        .vertex_mappings = vertex_mappings,
         .fragment_mappings = &.{},
     });
     try main_deletion_queue.push(.{ .pipeline = mesh_pipeline });
 
     const imm: ImmediateContext = try .init(&gfx, gfx.graphics_queue_family_index);
     defer imm.deinit(&gfx);
+
+    const scene_data_buffer: gpu.Buffer = try .init(&gfx, @sizeOf(gpu.SceneData), 0, .{ .uniform_buffer = true }, .auto, true);
+    try main_deletion_queue.push(.{ .gpu_buffer = scene_data_buffer });
 
     const rect_vertices: [4]gpu.Vertex = .{
         .{ .position = .{ 0.5, -0.5, 0 }, .normal = @splat(0), .uv = @splat(0), .color = .{ 0, 0, 0, 1 } },
@@ -226,6 +215,7 @@ pub fn main(init: std.process.Init) !void {
     const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
     defer imgui_ctx.deinit();
 
+    var scene_data = std.mem.zeroes(gpu.SceneData);
     var render_scale: f32 = 1.0;
     var draw_extent: vk.Extent2D = .{ .width = draw_image.extent.width, .height = draw_image.extent.height };
     var frame_number: u64 = 0;
@@ -278,8 +268,9 @@ pub fn main(init: std.process.Init) !void {
         ) orelse continue;
 
         const render_semaphore = render_semaphores[image_index];
-
         const effect = &background_effects.items[current_background_effect];
+
+        try scene_data_buffer.mapCopyData(&gfx, std.mem.asBytes(&scene_data), 0);
 
         imgui.ImGui_ImplVulkan_NewFrame();
         imgui.ImGui_ImplSDL3_NewFrame();
@@ -316,8 +307,8 @@ pub fn main(init: std.process.Init) !void {
         transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         transitionImage(cmd, depth_image.handle, .undefined, .general, .{ .depth = true });
 
-        drawGeometry(cmd, mesh_pipeline, draw_image.view, depth_image.view, draw_extent, &test_mesh.?[2]);
-        drawGeometry(cmd, mesh_pipeline, draw_image.view, depth_image.view, draw_extent, &rectangle_mesh);
+        drawGeometry(cmd, mesh_pipeline, draw_image.view, depth_image.view, draw_extent, &test_mesh.?[2], scene_data_buffer.device_address);
+        drawGeometry(cmd, mesh_pipeline, draw_image.view, depth_image.view, draw_extent, &rectangle_mesh, scene_data_buffer.device_address);
 
         transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         transitionImage(cmd, swapchain.images[image_index], .undefined, .general, .{ .color = true });
@@ -370,6 +361,7 @@ fn drawGeometry(
     depth_view: vk.ImageView,
     extent: vk.Extent2D,
     mesh: *const gpu.MeshAsset,
+    scene_data: vk.DeviceAddress,
 ) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
     const depth_attachment = vkinit.renderingAttachmentInfo(depth_view, .general, .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } });
@@ -403,6 +395,7 @@ fn drawGeometry(
     const push: gpu.DrawPushConstants = .{
         .world_matrix = world_matrix,
         .vertex_buffer = mesh.buffers.vertex_buffer.device_address,
+        .scene_data_buffer = scene_data,
     };
 
     const push_info: vk.PushDataInfoEXT = .{

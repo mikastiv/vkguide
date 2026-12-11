@@ -12,10 +12,23 @@ struct Vertex {
 struct PushConstants {
 	world_matrix: f32x4x4,
 	vertex_buffer: u64,
+	scene_data_buffer: u64,
+}
+
+[[layout(.Scalar)]]
+struct SceneData {
+    view: f32x4x4,
+    proj: f32x4x4,
+    view_proj: f32x4x4,
+    ambient_color: f32x4,
+    // w for sun power
+    sunlight_direction: f32x4,
+    sunlight_color: f32x4,
 }
 
 struct Input {
 	[[immediate(0)]] push: PushConstants,
+	[[constant(0)]] scene_data: SceneData,
 	[[storage(0)]] vertices: [array;_]Vertex,
 }
 
