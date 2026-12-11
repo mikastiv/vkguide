@@ -32,6 +32,7 @@ pub const DrawPushConstants = extern struct {
     vertex_buffer: vk.DeviceAddress,
     scene_data_buffer: vk.DeviceAddress,
     texture_base_slot: u32,
+    texture_index: u32,
 };
 
 pub const SceneData = extern struct {
@@ -301,18 +302,19 @@ pub fn transitionImage(
 pub const DescriptorHeap = struct {
     buffer: Buffer,
     bind_info: vk.BindHeapInfoEXT,
-    data_size: usize,
+    data_size: vk.DeviceSize,
+    stride: u32,
 
     pub fn init(
         gfx: *const Gfx,
-        data_size: vk.DeviceSize,
-        descriptor_alignment: vk.DeviceSize,
+        descriptor_count: u32,
+        stride: u32,
         heap_alignment: vk.DeviceSize,
         reserved_size: vk.DeviceSize,
         max_size: vk.DeviceSize,
     ) !DescriptorHeap {
-        const reserved_offset = std.mem.alignForward(vk.DeviceSize, data_size, descriptor_alignment);
-        const size = reserved_offset + reserved_size;
+        const data_size = descriptor_count * stride;
+        const size = data_size + reserved_size;
 
         if (size > max_size) return error.DescriptorHeapTooLarge;
 
@@ -323,27 +325,27 @@ pub const DescriptorHeap = struct {
             .buffer = buffer,
             .bind_info = .{
                 .heap_range = .{ .address = buffer.device_address, .size = size },
-                .reserved_range_offset = reserved_offset,
+                .reserved_range_offset = data_size,
                 .reserved_range_size = reserved_size,
             },
             .data_size = data_size,
+            .stride = stride,
         };
     }
 
     pub fn initResource(
         gfx: *const Gfx,
-        data_size: vk.DeviceSize,
+        descriptor_count: u32,
         heap_properties: *const vk.PhysicalDeviceDescriptorHeapPropertiesEXT,
     ) !DescriptorHeap {
-        const alignment = @max(
-            heap_properties.image_descriptor_alignment,
-            heap_properties.buffer_descriptor_alignment,
-        );
+        const alignment = @max(heap_properties.image_descriptor_alignment, heap_properties.buffer_descriptor_alignment);
+        const size = @max(heap_properties.image_descriptor_size, heap_properties.buffer_descriptor_size);
+        const stride = std.mem.alignForward(vk.DeviceSize, size, alignment);
 
         const resource_heap: DescriptorHeap = try .init(
             gfx,
-            data_size,
-            alignment,
+            descriptor_count,
+            @intCast(stride),
             heap_properties.resource_heap_alignment,
             heap_properties.min_resource_heap_reserved_range,
             heap_properties.max_resource_heap_size,
@@ -354,15 +356,17 @@ pub const DescriptorHeap = struct {
 
     pub fn initSampler(
         gfx: *const Gfx,
-        data_size: vk.DeviceSize,
+        descriptor_count: u32,
         heap_properties: *const vk.PhysicalDeviceDescriptorHeapPropertiesEXT,
     ) !DescriptorHeap {
         const alignment = heap_properties.sampler_descriptor_alignment;
+        const size = heap_properties.sampler_descriptor_size;
+        const stride = std.mem.alignForward(vk.DeviceSize, size, alignment);
 
         const sampler_heap: DescriptorHeap = try .init(
             gfx,
-            data_size,
-            alignment,
+            descriptor_count,
+            @intCast(stride),
             heap_properties.sampler_heap_alignment,
             heap_properties.min_sampler_heap_reserved_range,
             heap_properties.max_sampler_heap_size,
@@ -387,7 +391,7 @@ pub const DescriptorHeap = struct {
         layout: vk.ImageLayout,
         descriptor_type: vk.DescriptorType,
         descriptor_slot: u32,
-        descriptor_size: vk.DeviceSize,
+        heap_properties: *const vk.PhysicalDeviceDescriptorHeapPropertiesEXT,
     ) !void {
         const bytes = try self.map(gfx);
         defer gfx.vma.unmapMemory(self.buffer.allocation);
@@ -401,8 +405,8 @@ pub const DescriptorHeap = struct {
             .data = .{ .p_image = &image_info },
         };
         const image_descriptor: vk.HostAddressRangeEXT = .{
-            .address = bytes.ptr + descriptor_slot * descriptor_size,
-            .size = descriptor_size,
+            .address = bytes.ptr + descriptor_slot * self.stride,
+            .size = heap_properties.image_descriptor_size,
         };
         try gfx.device.writeResourceDescriptorsEXT(@ptrCast(&resource), @ptrCast(&image_descriptor));
     }
@@ -412,14 +416,14 @@ pub const DescriptorHeap = struct {
         gfx: *const Gfx,
         sampler: *const vk.SamplerCreateInfo,
         descriptor_slot: u32,
-        descriptor_size: vk.DeviceSize,
+        heap_properties: *const vk.PhysicalDeviceDescriptorHeapPropertiesEXT,
     ) !void {
         const bytes = try self.map(gfx);
         defer gfx.vma.unmapMemory(self.buffer.allocation);
 
         const sampler_descriptor: vk.HostAddressRangeEXT = .{
-            .address = bytes.ptr + descriptor_slot * descriptor_size,
-            .size = descriptor_size,
+            .address = bytes.ptr + descriptor_slot * self.stride,
+            .size = heap_properties.sampler_descriptor_size,
         };
         try gfx.device.writeSamplerDescriptorsEXT(@ptrCast(sampler), @ptrCast(&sampler_descriptor));
     }

@@ -112,7 +112,12 @@ pub fn main(init: std.process.Init) !void {
 
     const heap_properties = gfx.getDescriptorHeapProperties();
 
-    const compute_mapping = gpu.heapConstantOffsetMapping(1, 0, .{ .read_write_image_ext = true }, 0, 0);
+    const compute_resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, 1, &heap_properties);
+    defer compute_resource_heap.deinit(&gfx);
+
+    try compute_resource_heap.writeImage(&gfx, &draw_image.view_info, .general, .storage_image, 0, &heap_properties);
+
+    const compute_mapping = gpu.heapConstantOffsetMapping(1, 0, .{ .read_write_image_ext = true }, 0, compute_resource_heap.stride);
 
     const gradient_pipeline = try gpu.createComputePipeline(&gfx, @alignCast(@embedFile("shader.gradient")), &.{compute_mapping});
     try main_deletion_queue.push(.{ .pipeline = gradient_pipeline });
@@ -131,18 +136,6 @@ pub fn main(init: std.process.Init) !void {
 
     compute_data.data1 = .{ 0.1, 0.2, 0.4, 0.97 };
     try background_effects.append(static_allocator, .{ .name = "sky", .pipeline = sky_pipeline, .data = compute_data });
-
-    const compute_resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, heap_properties.image_descriptor_size, &heap_properties);
-    defer compute_resource_heap.deinit(&gfx);
-
-    try compute_resource_heap.writeImage(
-        &gfx,
-        &draw_image.view_info,
-        .general,
-        .storage_image,
-        0,
-        heap_properties.image_descriptor_size,
-    );
 
     const vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
         gpu.heapPushAddressMapping(0, 0, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "scene_data_buffer")),
@@ -170,10 +163,10 @@ pub fn main(init: std.process.Init) !void {
     });
     try main_deletion_queue.push(.{ .pipeline = mesh_pipeline });
 
-    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, heap_properties.image_descriptor_size * 4, &heap_properties);
+    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, 4, &heap_properties);
     defer resource_heap.deinit(&gfx);
 
-    const sampler_heap: gpu.DescriptorHeap = try .initSampler(&gfx, heap_properties.sampler_descriptor_size * 2, &heap_properties);
+    const sampler_heap: gpu.DescriptorHeap = try .initSampler(&gfx, 2, &heap_properties);
     defer sampler_heap.deinit(&gfx);
 
     const imm: ImmediateContext = try .init(&gfx, gfx.graphics_queue_family_index);
@@ -242,14 +235,19 @@ pub fn main(init: std.process.Init) !void {
     const default_linear_sampler: gpu.Sampler = try .init(&gfx, .linear);
     try main_deletion_queue.push(.{ .sampler = default_linear_sampler.handle });
 
-    try resource_heap.writeImage(&gfx, &checkerboard_image.view_info, .general, .sampled_image, 0, heap_properties.image_descriptor_size);
-    try sampler_heap.writeSampler(&gfx, &default_nearest_sampler.info, 0, heap_properties.sampler_descriptor_size);
+    try resource_heap.writeImage(&gfx, &checkerboard_image.view_info, .general, .sampled_image, 0, &heap_properties);
+    try resource_heap.writeImage(&gfx, &white_image.view_info, .general, .sampled_image, 1, &heap_properties);
+    try resource_heap.writeImage(&gfx, &grey_image.view_info, .general, .sampled_image, 2, &heap_properties);
+    try resource_heap.writeImage(&gfx, &black_image.view_info, .general, .sampled_image, 3, &heap_properties);
+    try sampler_heap.writeSampler(&gfx, &default_nearest_sampler.info, 0, &heap_properties);
+    try sampler_heap.writeSampler(&gfx, &default_linear_sampler.info, 1, &heap_properties);
 
     const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
     defer imgui_ctx.deinit();
 
     var scene_data = std.mem.zeroes(gpu.SceneData);
     var render_scale: f32 = 1.0;
+    var texture_index: u32 = 0;
     var draw_extent: vk.Extent2D = .{ .width = draw_image.extent.width, .height = draw_image.extent.height };
     var frame_number: u64 = 0;
     var current_frame: u64 = 0;
@@ -313,6 +311,8 @@ pub fn main(init: std.process.Init) !void {
         if (imgui.igBegin("background", null, 0)) {
             _ = imgui.igSliderFloat("Render Scale", &render_scale, 0.3, 1.0, null, 0);
 
+            _ = imgui.igSliderInt("Texture Index", @ptrCast(&texture_index), 0, 3, null, 0);
+
             imgui.igText("Selected effect: %s", effect.name.ptr);
 
             _ = imgui.igSliderInt("Effect Index", @ptrCast(&current_background_effect), 0, @intCast(background_effects.items.len - 1), null, 0);
@@ -351,6 +351,7 @@ pub fn main(init: std.process.Init) !void {
             scene_data_buffer.device_address,
             &resource_heap.bind_info,
             &sampler_heap.bind_info,
+            texture_index,
         );
 
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
@@ -407,6 +408,7 @@ fn drawGeometry(
     scene_data: vk.DeviceAddress,
     resource_heap: *const vk.BindHeapInfoEXT,
     sampler_heap: *const vk.BindHeapInfoEXT,
+    texture_index: u32,
 ) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
     const depth_attachment = vkinit.renderingAttachmentInfo(depth_view, .general, .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } });
@@ -445,6 +447,7 @@ fn drawGeometry(
         .vertex_buffer = mesh.buffers.vertex_buffer.device_address,
         .scene_data_buffer = scene_data,
         .texture_base_slot = 0,
+        .texture_index = texture_index,
     };
 
     const push_info: vk.PushDataInfoEXT = .{

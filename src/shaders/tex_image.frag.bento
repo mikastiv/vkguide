@@ -6,6 +6,7 @@ struct PushConstants {
 	vertex_buffer: u64,
 	scene_data_buffer: u64,
 	texture_base_slot: u32,
+	texture_index: u32,
 }
 
 struct Heaps {
@@ -26,7 +27,8 @@ struct Input {
 
  [[stage(.Fragment)]]
  fn main(input: Input) -> Output {
- 	let texture: [sampled;2]f32 = { input.textures[0], input.samplers[0] };
+	let index = input.push.texture_index;
+ 	let texture: [sampled;2]f32 = { input.textures[index], input.samplers[0] };
 
  	return { texture.sample(input.uv) };
  }
