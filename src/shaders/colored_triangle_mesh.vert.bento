@@ -15,6 +15,7 @@ struct PushConstants {
 	scene_data_buffer: u64,
 	texture_base_slot: u32,
 	texture_index: u32,
+	sampler_index: u32,
 }
 
 [[layout(.Scalar)]]

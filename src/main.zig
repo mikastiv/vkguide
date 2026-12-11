@@ -248,6 +248,7 @@ pub fn main(init: std.process.Init) !void {
     var scene_data = std.mem.zeroes(gpu.SceneData);
     var render_scale: f32 = 1.0;
     var texture_index: u32 = 0;
+    var sampler_index: u32 = 0;
     var draw_extent: vk.Extent2D = .{ .width = draw_image.extent.width, .height = draw_image.extent.height };
     var frame_number: u64 = 0;
     var current_frame: u64 = 0;
@@ -312,6 +313,7 @@ pub fn main(init: std.process.Init) !void {
             _ = imgui.igSliderFloat("Render Scale", &render_scale, 0.3, 1.0, null, 0);
 
             _ = imgui.igSliderInt("Texture Index", @ptrCast(&texture_index), 0, 3, null, 0);
+            _ = imgui.igSliderInt("Sampler Index", @ptrCast(&sampler_index), 0, 1, null, 0);
 
             imgui.igText("Selected effect: %s", effect.name.ptr);
 
@@ -341,6 +343,20 @@ pub fn main(init: std.process.Init) !void {
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, depth_image.handle, .undefined, .general, .{ .depth = true });
 
+        const view = math.mat.lookAtRh(.{ 0, 0, 5 }, .{ 0, 0, 0 }, .{ 0, 1, 0 });
+        const aspect_ratio = @as(f32, @floatFromInt(draw_extent.width)) / @as(f32, @floatFromInt(draw_extent.height));
+        const projection = math.mat.perspectiveFovRh(std.math.degreesToRadians(70), aspect_ratio, 10000, 0.1);
+        const world_matrix = math.mat.mul(projection, view);
+
+        const push: gpu.DrawPushConstants = .{
+            .world_matrix = world_matrix,
+            .vertex_buffer = test_mesh.?[2].buffers.vertex_buffer.device_address,
+            .scene_data_buffer = scene_data_buffer.device_address,
+            .texture_base_slot = 0,
+            .texture_index = texture_index,
+            .sampler_index = sampler_index,
+        };
+
         drawGeometry(
             cmd,
             mesh_pipeline,
@@ -348,10 +364,9 @@ pub fn main(init: std.process.Init) !void {
             depth_image.view,
             draw_extent,
             &test_mesh.?[2],
-            scene_data_buffer.device_address,
             &resource_heap.bind_info,
             &sampler_heap.bind_info,
-            texture_index,
+            &push,
         );
 
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
@@ -405,10 +420,9 @@ fn drawGeometry(
     depth_view: vk.ImageView,
     extent: vk.Extent2D,
     mesh: *const gpu.MeshAsset,
-    scene_data: vk.DeviceAddress,
     resource_heap: *const vk.BindHeapInfoEXT,
     sampler_heap: *const vk.BindHeapInfoEXT,
-    texture_index: u32,
+    push: *const gpu.DrawPushConstants,
 ) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
     const depth_attachment = vkinit.renderingAttachmentInfo(depth_view, .general, .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } });
@@ -437,24 +451,11 @@ fn drawGeometry(
     };
     cmd.setScissor(0, @ptrCast(&scissor));
 
-    const view = math.mat.lookAtRh(.{ 0, 0, 5 }, .{ 0, 0, 0 }, .{ 0, 1, 0 });
-    const aspect_ratio = @as(f32, @floatFromInt(extent.width)) / @as(f32, @floatFromInt(extent.height));
-    const projection = math.mat.perspectiveFovRh(std.math.degreesToRadians(70), aspect_ratio, 10000, 0.1);
-    const world_matrix = math.mat.mul(projection, view);
-
-    const push: gpu.DrawPushConstants = .{
-        .world_matrix = world_matrix,
-        .vertex_buffer = mesh.buffers.vertex_buffer.device_address,
-        .scene_data_buffer = scene_data,
-        .texture_base_slot = 0,
-        .texture_index = texture_index,
-    };
-
     const push_info: vk.PushDataInfoEXT = .{
         .offset = 0,
         .data = .{
-            .address = &push,
-            .size = @sizeOf(@TypeOf(push)),
+            .address = push,
+            .size = @sizeOf(@TypeOf(push.*)),
         },
     };
     cmd.pushDataEXT(&push_info);
