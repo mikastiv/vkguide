@@ -10,6 +10,7 @@ const gpu = @import("gpu.zig");
 const imgui = @import("imgui");
 const math = @import("math.zig");
 const mksv = @import("mksv");
+const resource = @import("resource.zig");
 
 const Gfx = @import("Gfx.zig");
 const Window = @import("Window.zig");
@@ -24,6 +25,20 @@ const Vec2 = math.Vec2;
 const Vec3 = math.Vec3;
 const Vec4 = math.Vec4;
 const Rgba = mksv.image.Rgba;
+
+const TextureArray = resource.Array(gpu.Image);
+const TextureHandle = TextureArray.Handle;
+const SamplerArray = resource.Array(gpu.Sampler);
+const SamplerHandle = SamplerArray.Handle;
+
+const DefaultData = struct {
+    white_image: TextureHandle,
+    grey_image: TextureHandle,
+    black_image: TextureHandle,
+    checkerboard_image: TextureHandle,
+    nearest_sampler: SamplerHandle,
+    linear_sampler: SamplerHandle,
+};
 
 const debug_mode = builtin.mode == .debug;
 const frame_overlap = 2;
@@ -183,64 +198,18 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    const white_image: gpu.Image = try .initWithData(
-        &gfx,
-        .r8g8b8a8_unorm,
-        .{ .width = 1, .height = 1 },
-        .{ .sampled = true },
-        false,
-        &imm,
-        std.mem.asBytes(&Rgba.white),
-    );
-    try main_deletion_queue.push(.{ .gpu_image = white_image });
+    var textures: TextureArray = .empty;
+    var samplers: SamplerArray = .empty;
 
-    const grey_image: gpu.Image = try .initWithData(
-        &gfx,
-        .r8g8b8a8_unorm,
-        .{ .width = 1, .height = 1 },
-        .{ .sampled = true },
-        false,
-        &imm,
-        std.mem.asBytes(&Rgba.grey),
-    );
-    try main_deletion_queue.push(.{ .gpu_image = grey_image });
+    const default = try initDefaultData(static_allocator, &gfx, &imm, &textures, &samplers, &main_deletion_queue);
+    _ = default;
 
-    const black_image: gpu.Image = try .initWithData(
-        &gfx,
-        .r8g8b8a8_unorm,
-        .{ .width = 1, .height = 1 },
-        .{ .sampled = true },
-        false,
-        &imm,
-        std.mem.asBytes(&Rgba.black),
-    );
-    try main_deletion_queue.push(.{ .gpu_image = black_image });
-
-    const checkerboard_size = 16;
-    const checkerboard = checkerboardTexture(checkerboard_size, .magenta, .black);
-    const checkerboard_image: gpu.Image = try .initWithData(
-        &gfx,
-        .r8g8b8a8_unorm,
-        .{ .width = checkerboard_size, .height = checkerboard_size },
-        .{ .sampled = true },
-        false,
-        &imm,
-        std.mem.asBytes(&checkerboard),
-    );
-    try main_deletion_queue.push(.{ .gpu_image = checkerboard_image });
-
-    const default_nearest_sampler: gpu.Sampler = try .init(&gfx, .nearest);
-    try main_deletion_queue.push(.{ .sampler = default_nearest_sampler.handle });
-
-    const default_linear_sampler: gpu.Sampler = try .init(&gfx, .linear);
-    try main_deletion_queue.push(.{ .sampler = default_linear_sampler.handle });
-
-    try resource_heap.writeImage(&gfx, &checkerboard_image.view_info, .general, .sampled_image, 0, &heap_properties);
-    try resource_heap.writeImage(&gfx, &white_image.view_info, .general, .sampled_image, 1, &heap_properties);
-    try resource_heap.writeImage(&gfx, &grey_image.view_info, .general, .sampled_image, 2, &heap_properties);
-    try resource_heap.writeImage(&gfx, &black_image.view_info, .general, .sampled_image, 3, &heap_properties);
-    try sampler_heap.writeSampler(&gfx, &default_nearest_sampler.info, 0, &heap_properties);
-    try sampler_heap.writeSampler(&gfx, &default_linear_sampler.info, 1, &heap_properties);
+    for (textures.items.items, 0..) |texture, i| {
+        try resource_heap.writeImage(&gfx, &texture.view_info, .general, .sampled_image, @intCast(i), &heap_properties);
+    }
+    for (samplers.items.items, 0..) |sampler, i| {
+        try sampler_heap.writeSampler(&gfx, &sampler.info, @intCast(i), &heap_properties);
+    }
 
     const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
     defer imgui_ctx.deinit();
@@ -752,4 +721,80 @@ fn checkerboardTexture(comptime size: usize, comptime color_a: Rgba, comptime co
         }
     }
     return result;
+}
+
+fn initDefaultData(
+    allocator: std.mem.Allocator,
+    gfx: *const Gfx,
+    imm: *const ImmediateContext,
+    textures: *TextureArray,
+    samplers: *SamplerArray,
+    deletion_queue: *DeletionQueue,
+) !DefaultData {
+    const checkerboard_size = 16;
+    const checkerboard = checkerboardTexture(checkerboard_size, .magenta, .black);
+    const checkerboard_image: gpu.Image = try .initWithData(
+        gfx,
+        .r8g8b8a8_unorm,
+        .{ .width = checkerboard_size, .height = checkerboard_size },
+        .{ .sampled = true },
+        false,
+        imm,
+        std.mem.asBytes(&checkerboard),
+    );
+    try deletion_queue.push(.{ .gpu_image = checkerboard_image });
+    const checkerboard_image_handle = try textures.append(allocator, checkerboard_image);
+
+    const white_image: gpu.Image = try .initWithData(
+        gfx,
+        .r8g8b8a8_unorm,
+        .{ .width = 1, .height = 1 },
+        .{ .sampled = true },
+        false,
+        imm,
+        std.mem.asBytes(&Rgba.white),
+    );
+    try deletion_queue.push(.{ .gpu_image = white_image });
+    const white_image_handle = try textures.append(allocator, white_image);
+
+    const grey_image: gpu.Image = try .initWithData(
+        gfx,
+        .r8g8b8a8_unorm,
+        .{ .width = 1, .height = 1 },
+        .{ .sampled = true },
+        false,
+        imm,
+        std.mem.asBytes(&Rgba.grey),
+    );
+    try deletion_queue.push(.{ .gpu_image = grey_image });
+    const grey_image_handle = try textures.append(allocator, grey_image);
+
+    const black_image: gpu.Image = try .initWithData(
+        gfx,
+        .r8g8b8a8_unorm,
+        .{ .width = 1, .height = 1 },
+        .{ .sampled = true },
+        false,
+        imm,
+        std.mem.asBytes(&Rgba.black),
+    );
+    try deletion_queue.push(.{ .gpu_image = black_image });
+    const black_image_handle = try textures.append(allocator, black_image);
+
+    const nearest_sampler: gpu.Sampler = try .init(gfx, .nearest);
+    try deletion_queue.push(.{ .sampler = nearest_sampler.handle });
+    const nearest_sampler_handle = try samplers.append(allocator, nearest_sampler);
+
+    const linear_sampler: gpu.Sampler = try .init(gfx, .linear);
+    try deletion_queue.push(.{ .sampler = linear_sampler.handle });
+    const linear_sampler_handle = try samplers.append(allocator, linear_sampler);
+
+    return .{
+        .white_image = white_image_handle,
+        .grey_image = grey_image_handle,
+        .black_image = black_image_handle,
+        .checkerboard_image = checkerboard_image_handle,
+        .nearest_sampler = nearest_sampler_handle,
+        .linear_sampler = linear_sampler_handle,
+    };
 }
