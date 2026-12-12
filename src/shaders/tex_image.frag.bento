@@ -4,8 +4,6 @@ import std;
 struct PushConstants {
 	world_matrix: f32x4x4,
 	vertex_buffer: u64,
-	scene_data_buffer: u64,
-	texture_base_slot: u32,
 	texture_index: u32,
 	sampler_index: u32,
 }
@@ -16,8 +14,8 @@ struct Heaps {
 }
 
 struct Input {
-	...Heaps,
 	[[immediate(0)]] push: PushConstants,
+	...Heaps,
 	[[location(0)]] color: f32x3,
 	[[location(1)]] uv: f32x2,
 }

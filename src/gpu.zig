@@ -30,10 +30,11 @@ pub const ComputePushConstants = extern struct {
 pub const DrawPushConstants = extern struct {
     world_matrix: Mat4,
     vertex_buffer: vk.DeviceAddress,
-    scene_data_buffer: vk.DeviceAddress,
-    texture_base_slot: u32,
     texture_index: u32,
     sampler_index: u32,
+    resource_heap_scene_data_slot: u32,
+    resource_heap_texture_base_slot: u32,
+    sampler_heap_base_slot: u32,
 };
 
 pub const SceneData = extern struct {
@@ -363,6 +364,41 @@ pub const DescriptorHeap = struct {
     pub fn map(self: *const DescriptorHeap, gfx: *const Gfx) ![]u8 {
         const ptr: [*]u8 = @ptrCast(try gfx.vma.mapMemory(self.buffer.allocation));
         return ptr[0..self.data_size];
+    }
+
+    pub fn writeBuffers(
+        self: *const DescriptorHeap,
+        gfx: *const Gfx,
+        buffers: []const Buffer,
+        descriptor_type: vk.DescriptorType,
+        first_slot: u32,
+    ) !void {
+        const max = 32;
+        var address_ranges: [max]vk.DeviceAddressRangeEXT = undefined;
+        var resources: [max]vk.ResourceDescriptorInfoEXT = undefined;
+        var descriptors: [max]vk.HostAddressRangeEXT = undefined;
+
+        const offset = first_slot * self.stride;
+        for (buffers, 0..) |*buffer, i| {
+            address_ranges[i] = .{
+                .address = buffer.device_address,
+                .size = buffer.size,
+            };
+
+            resources[i] = .{
+                .type = descriptor_type,
+                .data = .{
+                    .p_address_range = &address_ranges[i],
+                },
+            };
+
+            descriptors[i] = .{
+                .address = self.mapped.ptr + offset + i * self.stride,
+                .size = self.stride,
+            };
+        }
+
+        try gfx.device.writeResourceDescriptorsEXT(resources[0..buffers.len], descriptors[0..buffers.len]);
     }
 
     pub fn writeImages(

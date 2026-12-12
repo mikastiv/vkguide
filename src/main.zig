@@ -128,6 +128,9 @@ pub fn main(init: std.process.Init) !void {
     const imm: ImmediateContext = try .init(&gfx, gfx.graphics_queue_family_index);
     defer imm.deinit(&gfx);
 
+    const scene_data_buffer: gpu.Buffer = try .init(&gfx, @sizeOf(gpu.SceneData), 0, .{ .uniform_buffer = true, .shader_device_address = true }, .auto, true);
+    try main_deletion_queue.push(.{ .gpu_buffer = scene_data_buffer });
+
     var textures: TextureArray = .empty;
     var samplers: SamplerArray = .empty;
 
@@ -141,13 +144,14 @@ pub fn main(init: std.process.Init) !void {
 
     try compute_resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, 0);
 
-    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, @intCast(textures.items.items.len), &heap_properties);
+    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, @intCast(textures.items.items.len + 1), &heap_properties);
     defer resource_heap.deinit(&gfx);
 
     const sampler_heap: gpu.DescriptorHeap = try .initSampler(&gfx, @intCast(samplers.items.items.len), &heap_properties);
     defer sampler_heap.deinit(&gfx);
 
-    try resource_heap.writeImages(&gfx, textures.items.items, .sampled_image, 0);
+    try resource_heap.writeBuffers(&gfx, @ptrCast(&scene_data_buffer), .uniform_buffer, 0);
+    try resource_heap.writeImages(&gfx, textures.items.items, .sampled_image, 1);
     try sampler_heap.writeSamplers(&gfx, samplers.items.items, 0);
 
     const compute_mapping = gpu.heapConstantOffsetMapping(1, 0, .{ .read_write_image_ext = true }, 0, compute_resource_heap.stride);
@@ -171,12 +175,12 @@ pub fn main(init: std.process.Init) !void {
     try background_effects.append(static_allocator, .{ .name = "sky", .pipeline = sky_pipeline, .data = compute_data });
 
     const vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
-        gpu.heapPushAddressMapping(0, 0, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "scene_data_buffer")),
+        gpu.heapPushDataMapping(0, 0, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "resource_heap_scene_data_slot")),
         gpu.heapPushAddressMapping(0, 1, .{ .read_write_storage_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "vertex_buffer")),
     };
     const fragment_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
-        gpu.heapPushDataMapping(0, 0, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "texture_base_slot")),
-        gpu.heapPushDataMapping(0, 1, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "texture_base_slot")),
+        gpu.heapPushDataMapping(0, 0, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "resource_heap_texture_base_slot")),
+        gpu.heapPushDataMapping(0, 1, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "sampler_heap_base_slot")),
     };
     const mesh_pipeline = try gpu.createGraphicsPipeline(&gfx, .{
         .vertex_shader = @alignCast(@embedFile("shader.colored_triangle_mesh.vert")),
@@ -195,9 +199,6 @@ pub fn main(init: std.process.Init) !void {
         .fragment_mappings = fragment_mappings,
     });
     try main_deletion_queue.push(.{ .pipeline = mesh_pipeline });
-
-    const scene_data_buffer: gpu.Buffer = try .init(&gfx, @sizeOf(gpu.SceneData), 0, .{ .uniform_buffer = true }, .auto, true);
-    try main_deletion_queue.push(.{ .gpu_buffer = scene_data_buffer });
 
     const test_mesh = try loadGltfMeshes(scratch_allocator, static_allocator, io, &gfx, &imm, "assets/basicmesh.glb");
     defer {
@@ -316,10 +317,11 @@ pub fn main(init: std.process.Init) !void {
         const push: gpu.DrawPushConstants = .{
             .world_matrix = world_matrix,
             .vertex_buffer = test_mesh.?[2].buffers.vertex_buffer.device_address,
-            .scene_data_buffer = scene_data_buffer.device_address,
-            .texture_base_slot = 0,
             .texture_index = texture_index,
             .sampler_index = sampler_index,
+            .resource_heap_scene_data_slot = 0,
+            .resource_heap_texture_base_slot = 1,
+            .sampler_heap_base_slot = 0,
         };
 
         drawGeometry(
