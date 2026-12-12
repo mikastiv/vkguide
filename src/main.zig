@@ -11,6 +11,7 @@ const imgui = @import("imgui");
 const math = @import("math.zig");
 const mksv = @import("mksv");
 const resource = @import("resource.zig");
+const material = @import("material.zig");
 
 const Gfx = @import("Gfx.zig");
 const Window = @import("Window.zig");
@@ -151,17 +152,23 @@ pub fn main(init: std.process.Init) !void {
     const sampler_heap: gpu.DescriptorHeap = try .initSampler(&gfx, @intCast(samplers.items.items.len), &heap_properties);
     defer sampler_heap.deinit(&gfx);
 
-    try resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, 0);
-    try resource_heap.writeBuffers(&gfx, @ptrCast(&scene_data_buffer), .uniform_buffer, 1);
-    try resource_heap.writeImages(&gfx, textures.items.items, .sampled_image, 2);
+    const draw_image_slot = 0;
+    const scene_data_slot = 1;
+    const textures_slot = 2;
+
+    try resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, draw_image_slot);
+    try resource_heap.writeBuffers(&gfx, @ptrCast(&scene_data_buffer), .uniform_buffer, scene_data_slot);
+    try resource_heap.writeImages(&gfx, textures.items.items, .sampled_image, textures_slot);
     try sampler_heap.writeSamplers(&gfx, samplers.items.items, 0);
 
-    const compute_mapping = gpu.heapConstantOffsetMapping(1, 0, .{ .read_write_image_ext = true }, 0, resource_heap.stride);
+    const compute_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
+        gpu.heapConstantOffsetMapping(1, 0, .{ .read_write_image_ext = true }, draw_image_slot * resource_heap.stride, resource_heap.stride),
+    };
 
-    const gradient_pipeline = try gpu.createComputePipeline(&gfx, @alignCast(@embedFile("shader.gradient")), &.{compute_mapping});
+    const gradient_pipeline = try gpu.createComputePipeline(&gfx, @alignCast(@embedFile("shader.gradient")), compute_mappings);
     try main_deletion_queue.push(.{ .pipeline = gradient_pipeline });
 
-    const sky_pipeline = try gpu.createComputePipeline(&gfx, @alignCast(@embedFile("shader.sky")), &.{compute_mapping});
+    const sky_pipeline = try gpu.createComputePipeline(&gfx, @alignCast(@embedFile("shader.sky")), compute_mappings);
     try main_deletion_queue.push(.{ .pipeline = sky_pipeline });
 
     var background_effects: std.ArrayList(gpu.ComputeEffect) = .empty;
@@ -177,7 +184,7 @@ pub fn main(init: std.process.Init) !void {
     try background_effects.append(static_allocator, .{ .name = "sky", .pipeline = sky_pipeline, .data = compute_data });
 
     const vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
-        gpu.heapPushDataMapping(0, 0, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "resource_heap_scene_data_slot")),
+        gpu.heapConstantOffsetMapping(0, 0, .{ .uniform_buffer_ext = true }, scene_data_slot * resource_heap.stride, resource_heap.stride),
         gpu.heapPushAddressMapping(0, 1, .{ .read_write_storage_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "vertex_buffer")),
     };
     const fragment_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
@@ -201,6 +208,9 @@ pub fn main(init: std.process.Init) !void {
         .fragment_mappings = fragment_mappings,
     });
     try main_deletion_queue.push(.{ .pipeline = mesh_pipeline });
+
+    // const gltf_metallic_roughness: material.GltfMetallicRoughness = try .init(&gfx, draw_image.format, depth_image.format);
+    // try main_deletion_queue.push(.{ .gltf_metallic_roughness = gltf_metallic_roughness });
 
     const test_mesh = try loadGltfMeshes(scratch_allocator, static_allocator, io, &gfx, &imm, "assets/basicmesh.glb");
     defer {
@@ -319,13 +329,14 @@ pub fn main(init: std.process.Init) !void {
         const projection = math.mat.perspectiveFovRh(std.math.degreesToRadians(70), aspect_ratio, 10000, 0.1);
         const world_matrix = math.mat.mul(projection, view);
 
+        scene_data.view_proj = world_matrix;
+
         const push: gpu.DrawPushConstants = .{
             .world_matrix = world_matrix,
             .vertex_buffer = test_mesh.?[2].buffers.vertex_buffer.device_address,
             .texture_index = texture_index,
             .sampler_index = sampler_index,
-            .resource_heap_scene_data_slot = 1,
-            .resource_heap_texture_base_slot = 2,
+            .resource_heap_texture_base_slot = textures_slot,
             .sampler_heap_base_slot = 0,
         };
 

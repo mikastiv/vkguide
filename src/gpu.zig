@@ -32,7 +32,6 @@ pub const DrawPushConstants = extern struct {
     vertex_buffer: vk.DeviceAddress,
     texture_index: u32,
     sampler_index: u32,
-    resource_heap_scene_data_slot: u32,
     resource_heap_texture_base_slot: u32,
     sampler_heap_base_slot: u32,
 };

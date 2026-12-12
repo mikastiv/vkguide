@@ -10,7 +10,7 @@ struct Vertex {
 
 [[layout(.Scalar)]]
 struct PushConstants {
-	world_matrix: f32x4x4,
+	render_matrix: f32x4x4,
 	vertex_buffer: u64,
 	texture_index: u32,
 	sampler_index: u32,
@@ -44,7 +44,7 @@ fn main(input: Input) -> Output with (v: std::Vertex) {
 	let vertex = input.vertices[v.index];
 
 	return {
-		input.push.world_matrix * vertex.position.xyz1,
+		input.scene_data.view_proj * vertex.position.xyz1,
 		vertex.color.xyz,
 		vertex.uv,
 	};

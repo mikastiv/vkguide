@@ -37,8 +37,10 @@ pub const GltfMetallicRoughness = struct {
     };
 
     pub fn init(gfx: *const Gfx, format: vk.Format, depth_format: vk.Format) !GltfMetallicRoughness {
-        const vertex_mappings: []vk.DescriptorSetAndBindingMappingEXT = .{};
-        const fragment_mappings: []vk.DescriptorSetAndBindingMappingEXT = .{};
+        const vertex_mappings: []vk.DescriptorSetAndBindingMappingEXT = &.{
+            gpu.heapPushDataMapping(0, 0, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "resource_heap_scene_data_slot")),
+        };
+        const fragment_mappings: []vk.DescriptorSetAndBindingMappingEXT = &.{};
 
         var pipeline_settings: gpu.PipelineCreateSettings = .{
             .vertex_shader = @alignCast(@embedFile("shader.mesh.vert")),
@@ -71,5 +73,10 @@ pub const GltfMetallicRoughness = struct {
             .opaque_pipeline = opaque_pipeline,
             .transparent_pipeline = transparent_pipeline,
         };
+    }
+
+    pub fn deinit(self: *const GltfMetallicRoughness, gfx: *const Gfx) void {
+        gfx.device.destroyPipeline(self.opaque_pipeline, null);
+        gfx.device.destroyPipeline(self.transparent_pipeline, null);
     }
 };

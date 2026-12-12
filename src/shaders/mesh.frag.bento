@@ -1,19 +1,14 @@
 import std;
 import input;
 
-struct Heaps {
-	[[constant(0), heap]] textures: [array;_][texture;2]f32,
-	[[constant(1), heap]] samplers: [array;_]sampler,
-}
-
 struct Input {
-	[[location(0)]] normal: f32x3,
-	[[location(1)]] color: f32x3,
-	[[location(2)]] uv: f32x2,
 	[[immediate(0)]] push: input::PushConstants,
 	[[constant(0), heap]] textures: [array;_][texture;2]f32,
 	[[constant(1), heap]] samplers: [array;_]sampler,
 	[[constant(2)]] scene_data: input::SceneData,
+	[[location(0)]] normal: f32x3,
+	[[location(1)]] color: f32x3,
+	[[location(2)]] uv: f32x2,
 }
 
 struct Output {

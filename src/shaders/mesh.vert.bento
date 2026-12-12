@@ -11,8 +11,8 @@ struct Vertex {
 
 struct Input {
 	[[immediate(0)]] push: input::PushConstants,
-	[[constant(2)]] scene_data: input::SceneData,
-	[[constant(3)]] material_data: input::GltfMaterialData,
+	[[constant(0)]] scene_data: input::SceneData,
+	[[constant(1)]] material_data: input::GltfMaterialData,
 	[[storage(0)]] vertices: [array;_]Vertex,
 }
 
