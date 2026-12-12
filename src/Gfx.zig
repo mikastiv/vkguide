@@ -142,14 +142,67 @@ pub fn deinit(self: *const Gfx, allocator: std.mem.Allocator, debug_mode: bool) 
     allocator.destroy(self.instance.wrapper);
 }
 
-pub fn getDescriptorHeapProperties(self: *const Gfx) vk.PhysicalDeviceDescriptorHeapPropertiesEXT {
+pub const DescriptorProperties = struct {
+    alignment: vk.DeviceSize,
+    size: vk.DeviceSize,
+    reserved_size: vk.DeviceSize,
+    max_size: vk.DeviceSize,
+};
+
+pub const DescriptorHeapProperties = struct {
+    resource_heap_alignment: vk.DeviceSize,
+    sampler_heap_alignment: vk.DeviceSize,
+    descriptor: struct {
+        buffer: DescriptorProperties,
+        image: DescriptorProperties,
+        resource: DescriptorProperties,
+        sampler: DescriptorProperties,
+    },
+};
+
+pub fn getDescriptorHeapProperties(self: *const Gfx) DescriptorHeapProperties {
     var heap_properties = std.mem.zeroes(vk.PhysicalDeviceDescriptorHeapPropertiesEXT);
     heap_properties.s_type = .physical_device_descriptor_heap_properties_ext;
 
     var properties: vk.PhysicalDeviceProperties2 = .{ .p_next = &heap_properties, .properties = undefined };
     self.instance.getPhysicalDeviceProperties2(self.physical_device, &properties);
 
-    return heap_properties;
+    const image_descriptor_size = std.mem.alignForward(vk.DeviceSize, heap_properties.image_descriptor_size, heap_properties.image_descriptor_alignment);
+    const buffer_descriptor_size = std.mem.alignForward(vk.DeviceSize, heap_properties.buffer_descriptor_size, heap_properties.buffer_descriptor_alignment);
+    const resource_descriptor_alignment = @max(heap_properties.buffer_descriptor_alignment, heap_properties.image_descriptor_alignment);
+    const resource_descriptor_size = std.mem.alignForward(vk.DeviceSize, @max(buffer_descriptor_size, image_descriptor_size), resource_descriptor_alignment);
+    const sampler_descriptor_size = std.mem.alignForward(vk.DeviceSize, heap_properties.sampler_descriptor_size, heap_properties.sampler_descriptor_alignment);
+
+    return .{
+        .resource_heap_alignment = heap_properties.resource_heap_alignment,
+        .sampler_heap_alignment = heap_properties.resource_heap_alignment,
+        .descriptor = .{
+            .buffer = .{
+                .alignment = heap_properties.buffer_descriptor_alignment,
+                .size = buffer_descriptor_size,
+                .reserved_size = heap_properties.min_resource_heap_reserved_range,
+                .max_size = heap_properties.max_resource_heap_size,
+            },
+            .image = .{
+                .alignment = heap_properties.image_descriptor_alignment,
+                .size = image_descriptor_size,
+                .reserved_size = heap_properties.min_resource_heap_reserved_range,
+                .max_size = heap_properties.max_resource_heap_size,
+            },
+            .resource = .{
+                .alignment = resource_descriptor_alignment,
+                .size = resource_descriptor_size,
+                .reserved_size = heap_properties.min_resource_heap_reserved_range,
+                .max_size = heap_properties.max_resource_heap_size,
+            },
+            .sampler = .{
+                .alignment = heap_properties.sampler_descriptor_alignment,
+                .size = sampler_descriptor_size,
+                .reserved_size = heap_properties.min_sampler_heap_reserved_range,
+                .max_size = heap_properties.max_sampler_heap_size,
+            },
+        },
+    };
 }
 
 pub fn getApiVersion(self: *const Gfx) u32 {

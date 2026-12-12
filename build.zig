@@ -58,14 +58,19 @@ pub fn build(b: *std.Build) void {
     run_cmd.addPassthruArgs();
 
     const optimize_shaders = optimize != .debug;
-    const module_dir = createBentoModuleDir(b);
+    const wf = b.addWriteFiles();
+    const module_dir = createBentoModuleDir(b, wf);
 
-    addBentoShader(b, exe, module_dir, "src/shaders/gradient.bento", "shader.gradient", optimize_shaders);
-    addBentoShader(b, exe, module_dir, "src/shaders/sky.bento", "shader.sky", optimize_shaders);
-    addBentoShader(b, exe, module_dir, "src/shaders/colored_triangle.vert.bento", "shader.colored_triangle.vert", optimize_shaders);
-    addBentoShader(b, exe, module_dir, "src/shaders/colored_triangle.frag.bento", "shader.colored_triangle.frag", optimize_shaders);
-    addBentoShader(b, exe, module_dir, "src/shaders/colored_triangle_mesh.vert.bento", "shader.colored_triangle_mesh.vert", optimize_shaders);
-    addBentoShader(b, exe, module_dir, "src/shaders/tex_image.frag.bento", "shader.tex_image.frag", optimize_shaders);
+    addBentoModule(b, wf, "src/shaders/input.bento");
+
+    addBentoShader(b, exe, module_dir, "src/shaders/gradient.bento", optimize_shaders);
+    addBentoShader(b, exe, module_dir, "src/shaders/sky.bento", optimize_shaders);
+    addBentoShader(b, exe, module_dir, "src/shaders/colored_triangle.vert.bento", optimize_shaders);
+    addBentoShader(b, exe, module_dir, "src/shaders/colored_triangle.frag.bento", optimize_shaders);
+    addBentoShader(b, exe, module_dir, "src/shaders/colored_triangle_mesh.vert.bento", optimize_shaders);
+    addBentoShader(b, exe, module_dir, "src/shaders/tex_image.frag.bento", optimize_shaders);
+    addBentoShader(b, exe, module_dir, "src/shaders/mesh.vert.bento", optimize_shaders);
+    addBentoShader(b, exe, module_dir, "src/shaders/mesh.frag.bento", optimize_shaders);
 }
 
 fn buildImGui(
@@ -142,8 +147,7 @@ fn buildImGui(
     return module;
 }
 
-fn createBentoModuleDir(b: *std.Build) std.Build.LazyPath {
-    const wf = b.addWriteFiles();
+fn createBentoModuleDir(b: *std.Build, wf: *std.Build.Step.WriteFile) std.Build.LazyPath {
     const module_dir = wf.getDirectory();
     const install_modules = b.addInstallDirectory(.{
         .install_dir = .header,
@@ -168,16 +172,16 @@ fn addBentoShader(
     exe: *std.Build.Step.Compile,
     module_dir: std.Build.LazyPath,
     path: []const u8,
-    name: []const u8,
     optimize: bool,
 ) void {
     const bento_output = bentoCompile(b, path, module_dir);
 
     const stem = std.fs.path.stem(path);
     const output_name = b.fmt("{s}.spv", .{stem});
+    const import_name = b.fmt("shader.{s}", .{stem});
     const shader_spv = shokadoGenerate(b, bento_output, output_name, optimize);
 
-    exe.root_module.addAnonymousImport(name, .{ .root_source_file = shader_spv });
+    exe.root_module.addAnonymousImport(import_name, .{ .root_source_file = shader_spv });
 }
 
 fn shokadoGenerate(

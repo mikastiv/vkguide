@@ -1,0 +1,28 @@
+module input;
+
+[[layout(.Scalar)]]
+export struct PushConstants {
+	render_matrix: f32x4x4,
+	vertex_buffer: u64,
+	scene_data_buffer: u64,
+	texture_base_slot: u32,
+	texture_index: u32,
+	sampler_index: u32,
+}
+
+[[layout(.Scalar)]]
+export struct SceneData {
+    view: f32x4x4,
+    proj: f32x4x4,
+    view_proj: f32x4x4,
+    ambient_color: f32x4,
+    // w for sun power
+    sunlight_direction: f32x4,
+    sunlight_color: f32x4,
+}
+
+[[layout(.Scalar)]]
+export struct GltfMaterialData {
+	color_factors: f32x4,
+	metal_rough_factors: f32x4,
+}

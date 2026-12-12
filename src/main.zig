@@ -28,7 +28,7 @@ const Rgba = mksv.image.Rgba;
 
 const TextureArray = resource.Array(gpu.Image);
 const TextureHandle = TextureArray.Handle;
-const SamplerArray = resource.Array(gpu.Sampler);
+const SamplerArray = resource.Array(vk.SamplerCreateInfo);
 const SamplerHandle = SamplerArray.Handle;
 
 const DefaultData = struct {
@@ -125,12 +125,30 @@ pub fn main(init: std.process.Init) !void {
     const timeline_semaphore = try gfx.device.createSemaphore(&.{ .p_next = &timeline_semaphore_info }, null);
     defer gfx.device.destroySemaphore(timeline_semaphore, null);
 
+    const imm: ImmediateContext = try .init(&gfx, gfx.graphics_queue_family_index);
+    defer imm.deinit(&gfx);
+
+    var textures: TextureArray = .empty;
+    var samplers: SamplerArray = .empty;
+
+    const default = try initDefaultData(static_allocator, &gfx, &imm, &textures, &samplers, &main_deletion_queue);
+    _ = default;
+
     const heap_properties = gfx.getDescriptorHeapProperties();
 
     const compute_resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, 1, &heap_properties);
     defer compute_resource_heap.deinit(&gfx);
 
-    try compute_resource_heap.writeImage(&gfx, &draw_image.view_info, .general, .storage_image, 0, &heap_properties);
+    try compute_resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, 0);
+
+    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, @intCast(textures.items.items.len), &heap_properties);
+    defer resource_heap.deinit(&gfx);
+
+    const sampler_heap: gpu.DescriptorHeap = try .initSampler(&gfx, @intCast(samplers.items.items.len), &heap_properties);
+    defer sampler_heap.deinit(&gfx);
+
+    try resource_heap.writeImages(&gfx, textures.items.items, .sampled_image, 0);
+    try sampler_heap.writeSamplers(&gfx, samplers.items.items, 0);
 
     const compute_mapping = gpu.heapConstantOffsetMapping(1, 0, .{ .read_write_image_ext = true }, 0, compute_resource_heap.stride);
 
@@ -178,15 +196,6 @@ pub fn main(init: std.process.Init) !void {
     });
     try main_deletion_queue.push(.{ .pipeline = mesh_pipeline });
 
-    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, 4, &heap_properties);
-    defer resource_heap.deinit(&gfx);
-
-    const sampler_heap: gpu.DescriptorHeap = try .initSampler(&gfx, 2, &heap_properties);
-    defer sampler_heap.deinit(&gfx);
-
-    const imm: ImmediateContext = try .init(&gfx, gfx.graphics_queue_family_index);
-    defer imm.deinit(&gfx);
-
     const scene_data_buffer: gpu.Buffer = try .init(&gfx, @sizeOf(gpu.SceneData), 0, .{ .uniform_buffer = true }, .auto, true);
     try main_deletion_queue.push(.{ .gpu_buffer = scene_data_buffer });
 
@@ -196,19 +205,6 @@ pub fn main(init: std.process.Init) !void {
             asset.buffers.vertex_buffer.deinit(&gfx);
             asset.buffers.index_buffer.deinit(&gfx);
         }
-    }
-
-    var textures: TextureArray = .empty;
-    var samplers: SamplerArray = .empty;
-
-    const default = try initDefaultData(static_allocator, &gfx, &imm, &textures, &samplers, &main_deletion_queue);
-    _ = default;
-
-    for (textures.items.items, 0..) |texture, i| {
-        try resource_heap.writeImage(&gfx, &texture.view_info, .general, .sampled_image, @intCast(i), &heap_properties);
-    }
-    for (samplers.items.items, 0..) |sampler, i| {
-        try sampler_heap.writeSampler(&gfx, &sampler.info, @intCast(i), &heap_properties);
     }
 
     const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
@@ -781,12 +777,10 @@ fn initDefaultData(
     try deletion_queue.push(.{ .gpu_image = black_image });
     const black_image_handle = try textures.append(allocator, black_image);
 
-    const nearest_sampler: gpu.Sampler = try .init(gfx, .nearest);
-    try deletion_queue.push(.{ .sampler = nearest_sampler.handle });
+    const nearest_sampler = vkinit.samplerCreateInfo(.nearest);
     const nearest_sampler_handle = try samplers.append(allocator, nearest_sampler);
 
-    const linear_sampler: gpu.Sampler = try .init(gfx, .linear);
-    try deletion_queue.push(.{ .sampler = linear_sampler.handle });
+    const linear_sampler = vkinit.samplerCreateInfo(.linear);
     const linear_sampler_handle = try samplers.append(allocator, linear_sampler);
 
     return .{

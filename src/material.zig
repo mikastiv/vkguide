@@ -3,6 +3,7 @@ const vk = @import("vulkan");
 const math = @import("main.zig");
 const gpu = @import("gpu.zig");
 
+const Gfx = @import("Gfx.zig");
 const Vec4 = math.Vec4;
 
 pub const Pass = enum(u8) {
@@ -34,4 +35,41 @@ pub const GltfMetallicRoughness = struct {
         data_buffer: vk.Buffer,
         data_buffer_offset: u32,
     };
+
+    pub fn init(gfx: *const Gfx, format: vk.Format, depth_format: vk.Format) !GltfMetallicRoughness {
+        const vertex_mappings: []vk.DescriptorSetAndBindingMappingEXT = .{};
+        const fragment_mappings: []vk.DescriptorSetAndBindingMappingEXT = .{};
+
+        var pipeline_settings: gpu.PipelineCreateSettings = .{
+            .vertex_shader = @alignCast(@embedFile("shader.mesh.vert")),
+            .fragment_shader = @alignCast(@embedFile("shader.mesh.frag")),
+            .topology = .triangle_list,
+            .mode = .fill,
+            .cull_mode = .{ .back = true },
+            .front_face = .counter_clockwise,
+            .format = format,
+            .depth_format = depth_format,
+            .depth_write_enable = .true,
+            .depth_compare_op = .greater_or_equal,
+            .blend_enable = .false,
+            .blend_mode = .additive,
+            .vertex_mappings = vertex_mappings,
+            .fragment_mappings = fragment_mappings,
+        };
+
+        const opaque_pipeline = try gpu.createGraphicsPipeline(gfx, pipeline_settings);
+        errdefer gfx.device.destroyPipeline(opaque_pipeline, null);
+
+        pipeline_settings.blend_enable = .true;
+        pipeline_settings.blend_mode = .additive;
+        pipeline_settings.depth_write_enable = .false;
+
+        const transparent_pipeline = try gpu.createGraphicsPipeline(gfx, pipeline_settings);
+        errdefer gfx.device.destroyPipeline(transparent_pipeline, null);
+
+        return .{
+            .opaque_pipeline = opaque_pipeline,
+            .transparent_pipeline = transparent_pipeline,
+        };
+    }
 };
