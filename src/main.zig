@@ -134,27 +134,29 @@ pub fn main(init: std.process.Init) !void {
     var textures: TextureArray = .empty;
     var samplers: SamplerArray = .empty;
 
+    log.info("push constant size: {Bi}", .{@sizeOf(gpu.DrawPushConstants)});
+
     const default = try initDefaultData(static_allocator, &gfx, &imm, &textures, &samplers, &main_deletion_queue);
     _ = default;
 
     const heap_properties = gfx.getDescriptorHeapProperties();
 
-    const compute_resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, 1, &heap_properties);
-    defer compute_resource_heap.deinit(&gfx);
+    const resource_count = textures.items.items.len +
+        1 + // draw_image
+        1; // scene_data_buffer
 
-    try compute_resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, 0);
-
-    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, @intCast(textures.items.items.len + 1), &heap_properties);
+    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, @intCast(resource_count), &heap_properties);
     defer resource_heap.deinit(&gfx);
 
     const sampler_heap: gpu.DescriptorHeap = try .initSampler(&gfx, @intCast(samplers.items.items.len), &heap_properties);
     defer sampler_heap.deinit(&gfx);
 
-    try resource_heap.writeBuffers(&gfx, @ptrCast(&scene_data_buffer), .uniform_buffer, 0);
-    try resource_heap.writeImages(&gfx, textures.items.items, .sampled_image, 1);
+    try resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, 0);
+    try resource_heap.writeBuffers(&gfx, @ptrCast(&scene_data_buffer), .uniform_buffer, 1);
+    try resource_heap.writeImages(&gfx, textures.items.items, .sampled_image, 2);
     try sampler_heap.writeSamplers(&gfx, samplers.items.items, 0);
 
-    const compute_mapping = gpu.heapConstantOffsetMapping(1, 0, .{ .read_write_image_ext = true }, 0, compute_resource_heap.stride);
+    const compute_mapping = gpu.heapConstantOffsetMapping(1, 0, .{ .read_write_image_ext = true }, 0, resource_heap.stride);
 
     const gradient_pipeline = try gpu.createComputePipeline(&gfx, @alignCast(@embedFile("shader.gradient")), &.{compute_mapping});
     try main_deletion_queue.push(.{ .pipeline = gradient_pipeline });
@@ -304,7 +306,10 @@ pub fn main(init: std.process.Init) !void {
 
         gpu.transitionImage(cmd, draw_image.handle, .undefined, .general, .{ .color = true });
 
-        drawBackground(cmd, compute_resource_heap.bind_info, draw_extent, effect);
+        cmd.bindResourceHeapEXT(&resource_heap.bind_info);
+        cmd.bindSamplerHeapEXT(&sampler_heap.bind_info);
+
+        drawBackground(cmd, draw_extent, effect);
 
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, depth_image.handle, .undefined, .general, .{ .depth = true });
@@ -319,8 +324,8 @@ pub fn main(init: std.process.Init) !void {
             .vertex_buffer = test_mesh.?[2].buffers.vertex_buffer.device_address,
             .texture_index = texture_index,
             .sampler_index = sampler_index,
-            .resource_heap_scene_data_slot = 0,
-            .resource_heap_texture_base_slot = 1,
+            .resource_heap_scene_data_slot = 1,
+            .resource_heap_texture_base_slot = 2,
             .sampler_heap_base_slot = 0,
         };
 
@@ -331,8 +336,6 @@ pub fn main(init: std.process.Init) !void {
             depth_image.view,
             draw_extent,
             &test_mesh.?[2],
-            &resource_heap.bind_info,
-            &sampler_heap.bind_info,
             &push,
         );
 
@@ -387,8 +390,6 @@ fn drawGeometry(
     depth_view: vk.ImageView,
     extent: vk.Extent2D,
     mesh: *const gpu.MeshAsset,
-    resource_heap: *const vk.BindHeapInfoEXT,
-    sampler_heap: *const vk.BindHeapInfoEXT,
     push: *const gpu.DrawPushConstants,
 ) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
@@ -398,9 +399,6 @@ fn drawGeometry(
     cmd.beginRendering(&render_info);
 
     cmd.bindPipeline(.graphics, mesh_pipeline);
-
-    cmd.bindResourceHeapEXT(resource_heap);
-    cmd.bindSamplerHeapEXT(sampler_heap);
 
     const viewport: vk.Viewport = .{
         .x = 0,
@@ -436,13 +434,10 @@ fn drawGeometry(
 
 fn drawBackground(
     cmd: CommandBuffer,
-    bind_heap_info: vk.BindHeapInfoEXT,
     draw_extent: vk.Extent2D,
     effect: *const gpu.ComputeEffect,
 ) void {
     cmd.bindPipeline(.compute, effect.pipeline);
-
-    cmd.bindResourceHeapEXT(&bind_heap_info);
 
     cmd.pushDataEXT(&.{
         .offset = 0,
