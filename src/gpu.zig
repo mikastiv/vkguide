@@ -4,6 +4,7 @@ const vma = @import("vma");
 const math = @import("math.zig");
 const assert = std.debug.assert;
 const vkinit = @import("vkinit.zig");
+const material = @import("material.zig");
 
 const Gfx = @import("Gfx.zig");
 const ImmediateContext = @import("ImmediateContext.zig");
@@ -59,6 +60,7 @@ pub const MeshBuffers = struct {
 pub const GeometrySurface = struct {
     start_index: u32,
     count: u32,
+    material: *const material.GltfMaterial,
 };
 
 pub const MeshAsset = struct {
@@ -288,6 +290,49 @@ pub fn transitionImage(
     };
 
     cmd.pipelineBarrier2(&dependency_info);
+}
+
+pub fn copyImageToImage(
+    cmd: CommandBuffer,
+    src: vk.Image,
+    dst: vk.Image,
+    src_size: vk.Extent2D,
+    dst_size: vk.Extent2D,
+) void {
+    const blit_region: vk.ImageBlit2 = .{
+        .src_subresource = .{
+            .aspect_mask = .{ .color = true },
+            .base_array_layer = 0,
+            .layer_count = 1,
+            .mip_level = 0,
+        },
+        .src_offsets = .{
+            .{ .x = 0, .y = 0, .z = 0 },
+            .{ .x = @intCast(src_size.width), .y = @intCast(src_size.height), .z = 1 },
+        },
+        .dst_subresource = .{
+            .aspect_mask = .{ .color = true },
+            .base_array_layer = 0,
+            .layer_count = 1,
+            .mip_level = 0,
+        },
+        .dst_offsets = .{
+            .{ .x = 0, .y = 0, .z = 0 },
+            .{ .x = @intCast(dst_size.width), .y = @intCast(dst_size.height), .z = 1 },
+        },
+    };
+
+    const blit_info: vk.BlitImageInfo2 = .{
+        .src_image = src,
+        .src_image_layout = .general,
+        .dst_image = dst,
+        .dst_image_layout = .general,
+        .region_count = 1,
+        .p_regions = @ptrCast(&blit_region),
+        .filter = .linear,
+    };
+
+    cmd.blitImage2(&blit_info);
 }
 
 pub const DescriptorHeap = struct {

@@ -18,10 +18,12 @@ struct Output {
 
 [[stage(.Fragment)]]
 fn main(input: Input) -> Output {
-	let light_value = std::max(std::dot(input.normal, input.scene_data.sunlight_direction.xyz), 0.1);
+	let sun_dir = std::normalize(input.scene_data.sunlight_direction.xyz);
+	let normal = std::normalize(input.normal);
+	let light_value = std::max(std::dot(normal, sun_dir), 0.1);
 
-	let texture = input.textures[input.push.texture_index];
-	let filter = input.samplers[input.push.sampler_index];
+	let texture = input.textures[input.material_data.color_image_index];
+	let filter = input.samplers[input.material_data.color_sampler_index];
 	let sampled: [sampled;2]f32 = { texture, filter };
 
 	let color = input.color * sampled.sample(input.uv).xyz;

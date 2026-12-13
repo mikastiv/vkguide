@@ -17,6 +17,10 @@ pub const Instance = struct {
     pass_type: Pass,
 };
 
+pub const GltfMaterial = struct {
+    data: Instance,
+};
+
 pub const GltfMetallicRoughness = struct {
     opaque_pipeline: vk.Pipeline,
     transparent_pipeline: vk.Pipeline,

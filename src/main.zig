@@ -25,7 +25,9 @@ const Gltf = mksv.Gltf;
 const Vec2 = math.Vec2;
 const Vec3 = math.Vec3;
 const Vec4 = math.Vec4;
+const Mat4 = math.Mat4;
 const Rgba = mksv.image.Rgba;
+const MeshAsset = gpu.MeshAsset;
 
 const DefaultData = struct {
     white_image: resource.ImageHandle,
@@ -34,6 +36,53 @@ const DefaultData = struct {
     checkerboard_image: resource.ImageHandle,
     nearest_sampler: resource.SamplerHandle,
     linear_sampler: resource.SamplerHandle,
+};
+
+const Node = struct {
+    parent: *Node,
+    children: std.ArrayList(*Node),
+    local_transform: Mat4,
+    world_transform: Mat4,
+    mesh: *MeshAsset,
+
+    fn updateTransform(self: *Node, parent_matrix: *const Mat4) void {
+        self.world_transform = math.mat.mul(parent_matrix, self.local_transform);
+        for (self.children.items) |child| {
+            child.updateTransform(self.world_transform);
+        }
+    }
+
+    fn draw(self: *const Node, allocator: std.mem.Allocator, top_matrix: Mat4, ctx: *DrawContext) !void {
+        const node_matrix = math.mat.mul(top_matrix, self.world_transform);
+        for (self.mesh.surfaces) |*surface| {
+            const def: RenderObject = .{
+                .index_count = surface.count,
+                .first_index = surface.start_index,
+                .index_buffer = self.mesh.buffers.index_buffer.handle,
+                .material = &surface.material.data,
+                .transform = node_matrix,
+                .vertex_buffer_address = self.mesh.buffers.vertex_buffer.device_address,
+            };
+            try ctx.opaque_surfaces.append(allocator, def);
+        }
+
+        for (self.children.items) |child| {
+            try child.draw(allocator, top_matrix, ctx);
+        }
+    }
+};
+
+const RenderObject = struct {
+    index_count: u32,
+    first_index: u32,
+    index_buffer: vk.Buffer,
+    material: *const material.Instance,
+    transform: Mat4,
+    vertex_buffer_address: vk.DeviceAddress,
+};
+
+const DrawContext = struct {
+    opaque_surfaces: std.ArrayList(RenderObject),
 };
 
 const debug_mode = builtin.mode == .debug;
@@ -45,6 +94,10 @@ pub fn main(init: std.process.Init) !void {
 
     var scratch_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     const scratch_allocator = scratch_arena.allocator();
+
+    var frame_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    const frame_allocator = frame_arena.allocator();
+    _ = frame_allocator;
 
     const io = init.io;
     const gpa = init.gpa;
@@ -226,11 +279,29 @@ pub fn main(init: std.process.Init) !void {
     material_resources.metal_rough_image = default_data.white_image;
     material_resources.metal_rough_sampler = default_data.linear_sampler;
     material_resources.data_buffer = material_constants_handle;
-    const default_material_data: material.Instance = .{
-        .pass_type = .main_color,
-        .pipeline = gltf_metallic_roughness.opaque_pipeline,
+    const default_material_data: material.GltfMaterial = .{
+        .data = .{
+            .pass_type = .main_color,
+            .pipeline = gltf_metallic_roughness.opaque_pipeline,
+        },
     };
-    _ = default_material_data;
+
+    var loaded_nodes: std.StringHashMap(Node) = .init(static_allocator);
+    for (test_mesh.?) |*mesh| {
+        const node: Node = .{
+            .parent = undefined,
+            .children = .empty,
+            .local_transform = math.mat.identity(Mat4),
+            .world_transform = math.mat.identity(Mat4),
+            .mesh = mesh,
+        };
+
+        for (node.mesh.surfaces) |*surface| {
+            surface.material = &default_material_data;
+        }
+
+        try loaded_nodes.put(mesh.name, node);
+    }
 
     const scene_uniform_data: material.GltfMetallicRoughness.Constants = .{
         .color_factors = .{ 1, 1, 1, 1 },
@@ -242,6 +313,7 @@ pub fn main(init: std.process.Init) !void {
     };
     try material_constants.mapCopyData(&gfx, std.mem.asBytes(&scene_uniform_data), 0);
 
+    var main_draw_ctx: DrawContext = .{ .opaque_surfaces = .empty };
     var render_scale: f32 = 1.0;
     var texture_index: u32 = 0;
     var sampler_index: u32 = 0;
@@ -251,6 +323,7 @@ pub fn main(init: std.process.Init) !void {
     var next_signal_value: u64 = frame_overlap + 1;
     var resize_requested = false;
     var stop_rendering = false;
+    var fullscreen = false;
     var running = true;
     while (running) {
         var event: sdl.SDL_Event = undefined;
@@ -260,6 +333,16 @@ pub fn main(init: std.process.Init) !void {
                 sdl.SDL_EVENT_WINDOW_MINIMIZED => stop_rendering = true,
                 sdl.SDL_EVENT_WINDOW_RESTORED => stop_rendering = false,
                 sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => resize_requested = true,
+                sdl.SDL_EVENT_KEY_DOWN => {
+                    switch (event.key.scancode) {
+                        sdl.SDL_SCANCODE_F11 => {
+                            fullscreen = !fullscreen;
+                            _ = sdl.SDL_SetWindowFullscreen(window.handle, fullscreen);
+                        },
+                        sdl.SDL_SCANCODE_ESCAPE => running = false,
+                        else => {},
+                    }
+                },
                 else => {},
             }
 
@@ -285,6 +368,20 @@ pub fn main(init: std.process.Init) !void {
         draw_extent.width = @trunc(@as(f32, @floatFromInt(draw_extent.width)) * render_scale);
         draw_extent.height = @trunc(@as(f32, @floatFromInt(draw_extent.height)) * render_scale);
 
+        main_draw_ctx.opaque_surfaces.clearRetainingCapacity();
+
+        const suzanne = loaded_nodes.get("Suzanne").?;
+        try suzanne.draw(static_allocator, math.mat.identity(Mat4), &main_draw_ctx);
+
+        const cube = loaded_nodes.get("Cube").?;
+        var x: i32 = -3;
+        while (x < 3) : (x += 1) {
+            const scale = math.mat.scaling(.{ 0.2, 0.2, 0.2 });
+            const translation = math.mat.translation(.{ @floatFromInt(x), 1, 0 });
+            const model = math.mat.mul(translation, scale);
+            try cube.draw(static_allocator, model, &main_draw_ctx);
+        }
+
         const frame = &frames[current_frame];
         const image_index = try beginFrame(
             &gfx,
@@ -299,12 +396,13 @@ pub fn main(init: std.process.Init) !void {
         const effect = &background_effects.items[current_background_effect];
         const swapchain_image = swapchain.images[image_index];
 
-        const view = math.mat.lookAtRh(.{ 0, 0, 5 }, .{ 0, 0, 0 }, .{ 0, 1, 0 });
         const aspect_ratio = @as(f32, @floatFromInt(draw_extent.width)) / @as(f32, @floatFromInt(draw_extent.height));
-        const projection = math.mat.perspectiveFovRh(std.math.degreesToRadians(70), aspect_ratio, 10000, 0.1);
-        const world_matrix = math.mat.mul(projection, view);
-
-        scene_data.view_proj = world_matrix;
+        scene_data.view = math.mat.lookAtRh(.{ 0, 0, 5 }, .{ 0, 0, 0 }, .{ 0, 1, 0 });
+        scene_data.proj = math.mat.perspectiveFovRh(std.math.degreesToRadians(70), aspect_ratio, 10000, 0.1);
+        scene_data.view_proj = math.mat.mul(scene_data.proj, scene_data.view);
+        scene_data.ambient_color = .{ 0.1, 0.1, 0.1, 0.1 };
+        scene_data.sunlight_color = .{ 1, 1, 1, 1 };
+        scene_data.sunlight_direction = math.vec.normalize(Vec4{ 0, 1, 0.5, 1 });
 
         try scene_data_buffer.mapCopyData(&gfx, std.mem.asBytes(&scene_data), 0);
 
@@ -349,29 +447,18 @@ pub fn main(init: std.process.Init) !void {
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, depth_image.handle, .undefined, .general, .{ .depth = true });
 
-        const push: gpu.DrawPushConstants = .{
-            .world_matrix = world_matrix,
-            .vertex_buffer = test_mesh.?[2].buffers.vertex_buffer.device_address,
-            .texture_index = texture_index,
-            .sampler_index = sampler_index,
-            .resource_heap_texture_base_slot = gpu.textures_slot,
-            .sampler_heap_base_slot = 0,
-        };
-
         drawGeometry(
             cmd,
-            mesh_pipeline,
             draw_image.view,
             depth_image.view,
             draw_extent,
-            &test_mesh.?[2],
-            &push,
+            &main_draw_ctx,
         );
 
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, swapchain_image, .undefined, .general, .{ .color = true });
 
-        copyImageToImage(cmd, draw_image.handle, swapchain.images[image_index], draw_extent, swapchain.extent);
+        gpu.copyImageToImage(cmd, draw_image.handle, swapchain.images[image_index], draw_extent, swapchain.extent);
 
         gpu.transitionImage(cmd, swapchain_image, .general, .general, .{ .color = true });
 
@@ -414,20 +501,16 @@ pub fn main(init: std.process.Init) !void {
 
 fn drawGeometry(
     cmd: CommandBuffer,
-    mesh_pipeline: vk.Pipeline,
     image_view: vk.ImageView,
     depth_view: vk.ImageView,
     extent: vk.Extent2D,
-    mesh: *const gpu.MeshAsset,
-    push: *const gpu.DrawPushConstants,
+    draw_ctx: *const DrawContext,
 ) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
     const depth_attachment = vkinit.renderingAttachmentInfo(depth_view, .general, .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } });
 
     const render_info = vkinit.renderingInfo(extent, &color_attachment, &depth_attachment);
     cmd.beginRendering(&render_info);
-
-    cmd.bindPipeline(.graphics, mesh_pipeline);
 
     const viewport: vk.Viewport = .{
         .x = 0,
@@ -445,18 +528,31 @@ fn drawGeometry(
     };
     cmd.setScissor(0, @ptrCast(&scissor));
 
-    const push_info: vk.PushDataInfoEXT = .{
-        .offset = 0,
-        .data = .{
-            .address = push,
-            .size = @sizeOf(@TypeOf(push.*)),
-        },
-    };
-    cmd.pushDataEXT(&push_info);
+    for (draw_ctx.opaque_surfaces.items) |*draw| {
+        cmd.bindPipeline(.graphics, draw.material.pipeline);
 
-    cmd.bindIndexBuffer(mesh.buffers.index_buffer.handle, 0, .uint32);
+        cmd.bindIndexBuffer(draw.index_buffer, 0, .uint32);
 
-    cmd.drawIndexed(mesh.surfaces[0].count, 1, mesh.surfaces[0].start_index, 0, 0);
+        const push: gpu.DrawPushConstants = .{
+            .world_matrix = draw.transform,
+            .vertex_buffer = draw.vertex_buffer_address,
+            .texture_index = 0,
+            .sampler_index = 0,
+            .resource_heap_texture_base_slot = gpu.textures_slot,
+            .sampler_heap_base_slot = 0,
+        };
+
+        const push_info: vk.PushDataInfoEXT = .{
+            .offset = 0,
+            .data = .{
+                .address = &push,
+                .size = @sizeOf(@TypeOf(push)),
+            },
+        };
+        cmd.pushDataEXT(&push_info);
+
+        cmd.drawIndexed(draw.index_count, 1, draw.first_index, 0, 0);
+    }
 
     cmd.endRendering();
 }
@@ -616,6 +712,7 @@ fn loadGltfMeshes(
             try surfaces.append(gpa, .{
                 .start_index = @intCast(start_index),
                 .count = @intCast(count),
+                .material = undefined,
             });
         }
 
@@ -636,49 +733,6 @@ fn loadGltfMeshes(
     }
 
     return try meshes.toOwnedSlice(gpa);
-}
-
-fn copyImageToImage(
-    cmd: CommandBuffer,
-    src: vk.Image,
-    dst: vk.Image,
-    src_size: vk.Extent2D,
-    dst_size: vk.Extent2D,
-) void {
-    const blit_region: vk.ImageBlit2 = .{
-        .src_subresource = .{
-            .aspect_mask = .{ .color = true },
-            .base_array_layer = 0,
-            .layer_count = 1,
-            .mip_level = 0,
-        },
-        .src_offsets = .{
-            .{ .x = 0, .y = 0, .z = 0 },
-            .{ .x = @intCast(src_size.width), .y = @intCast(src_size.height), .z = 1 },
-        },
-        .dst_subresource = .{
-            .aspect_mask = .{ .color = true },
-            .base_array_layer = 0,
-            .layer_count = 1,
-            .mip_level = 0,
-        },
-        .dst_offsets = .{
-            .{ .x = 0, .y = 0, .z = 0 },
-            .{ .x = @intCast(dst_size.width), .y = @intCast(dst_size.height), .z = 1 },
-        },
-    };
-
-    const blit_info: vk.BlitImageInfo2 = .{
-        .src_image = src,
-        .src_image_layout = .general,
-        .dst_image = dst,
-        .dst_image_layout = .general,
-        .region_count = 1,
-        .p_regions = @ptrCast(&blit_region),
-        .filter = .linear,
-    };
-
-    cmd.blitImage2(&blit_info);
 }
 
 fn beginFrame(
