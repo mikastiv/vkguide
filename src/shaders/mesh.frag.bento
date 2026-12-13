@@ -3,9 +3,9 @@ import input;
 
 struct Input {
 	[[immediate(0)]] push: input::PushConstants,
-	[[constant(0), heap]] textures: [array;_][texture;2]f32,
-	[[constant(1), heap]] samplers: [array;_]sampler,
-	[[constant(2)]] scene_data: input::SceneData,
+	[[constant(0)]] scene_data: input::SceneData,
+	[[constant(1), heap]] textures: [array;_][texture;2]f32,
+	[[constant(2), heap]] samplers: [array;_]sampler,
 	[[location(0)]] normal: f32x3,
 	[[location(1)]] color: f32x3,
 	[[location(2)]] uv: f32x2,
