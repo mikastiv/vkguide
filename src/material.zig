@@ -2,6 +2,7 @@ const std = @import("std");
 const vk = @import("vulkan");
 const math = @import("math.zig");
 const gpu = @import("gpu.zig");
+const resource = @import("resource.zig");
 
 const Gfx = @import("Gfx.zig");
 
@@ -23,16 +24,19 @@ pub const GltfMetallicRoughness = struct {
     pub const Constants = extern struct {
         color_factors: math.Vec4,
         metal_rough_factors: math.Vec4,
-        extra: [14]math.Vec4,
+        color_image_index: u32,
+        color_sampler_index: u32,
+        metal_rough_image_index: u32,
+        metal_rough_sampler_index: u32,
+        extra: [13]math.Vec4 = @splat(@splat(0)),
     };
 
     pub const Resources = struct {
-        color_image: gpu.Image,
-        color_sampler: vk.Sampler,
-        metal_rough_image: gpu.Image,
-        metal_rough_sampler: vk.Sampler,
-        data_buffer: vk.Buffer,
-        data_buffer_offset: u32,
+        color_image: resource.ImageHandle,
+        color_sampler: resource.SamplerHandle,
+        metal_rough_image: resource.ImageHandle,
+        metal_rough_sampler: resource.SamplerHandle,
+        data_buffer: resource.BufferHandle,
     };
 
     pub fn init(
@@ -43,13 +47,14 @@ pub const GltfMetallicRoughness = struct {
     ) !GltfMetallicRoughness {
         const vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
             gpu.heapConstantOffsetMapping(0, 0, .{ .uniform_buffer_ext = true }, resource_heap.stride * gpu.scene_data_slot, resource_heap.stride),
-            gpu.heapConstantOffsetMapping(0, 1, .{ .uniform_buffer_ext = true }, resource_heap.stride * gpu.material_data_slot, resource_heap.stride),
+            gpu.heapConstantOffsetMapping(0, 1, .{ .uniform_buffer_ext = true }, resource_heap.stride * gpu.material_constants_slot, resource_heap.stride),
             gpu.heapPushAddressMapping(0, 2, .{ .read_write_storage_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "vertex_buffer")),
         };
         const fragment_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
             gpu.heapConstantOffsetMapping(0, 0, .{ .uniform_buffer_ext = true }, resource_heap.stride * gpu.scene_data_slot, resource_heap.stride),
-            gpu.heapPushDataMapping(0, 1, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "resource_heap_texture_base_slot")),
-            gpu.heapPushDataMapping(0, 2, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "sampler_heap_base_slot")),
+            gpu.heapConstantOffsetMapping(0, 1, .{ .uniform_buffer_ext = true }, resource_heap.stride * gpu.material_constants_slot, resource_heap.stride),
+            gpu.heapPushDataMapping(0, 2, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "resource_heap_texture_base_slot")),
+            gpu.heapPushDataMapping(0, 3, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "sampler_heap_base_slot")),
         };
 
         var pipeline_settings: gpu.PipelineCreateSettings = .{

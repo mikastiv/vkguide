@@ -15,7 +15,7 @@ const Mat4 = math.Mat4;
 
 pub const draw_image_slot = 0;
 pub const scene_data_slot = 1;
-pub const material_data_slot = 2;
+pub const material_constants_slot = 2;
 pub const textures_slot = 3;
 
 pub const Vertex = extern struct {

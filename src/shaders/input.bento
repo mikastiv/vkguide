@@ -24,4 +24,8 @@ export struct SceneData {
 export struct GltfMaterialData {
 	color_factors: f32x4,
 	metal_rough_factors: f32x4,
+    color_image_index: u32,
+    color_sampler_index: u32,
+    metal_rough_image_index: u32,
+    metal_rough_sampler_index: u32,
 }

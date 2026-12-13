@@ -27,18 +27,13 @@ const Vec3 = math.Vec3;
 const Vec4 = math.Vec4;
 const Rgba = mksv.image.Rgba;
 
-const TextureArray = resource.Array(gpu.Image);
-const TextureHandle = TextureArray.Handle;
-const SamplerArray = resource.Array(vk.SamplerCreateInfo);
-const SamplerHandle = SamplerArray.Handle;
-
 const DefaultData = struct {
-    white_image: TextureHandle,
-    grey_image: TextureHandle,
-    black_image: TextureHandle,
-    checkerboard_image: TextureHandle,
-    nearest_sampler: SamplerHandle,
-    linear_sampler: SamplerHandle,
+    white_image: resource.ImageHandle,
+    grey_image: resource.ImageHandle,
+    black_image: resource.ImageHandle,
+    checkerboard_image: resource.ImageHandle,
+    nearest_sampler: resource.SamplerHandle,
+    linear_sampler: resource.SamplerHandle,
 };
 
 const debug_mode = builtin.mode == .debug;
@@ -68,7 +63,9 @@ pub fn main(init: std.process.Init) !void {
 
     const display_id = sdl.SDL_GetDisplayForWindow(window.handle);
     const display_mode = sdl.SDL_GetCurrentDisplayMode(display_id);
+
     log.info("resolution: {d}x{d}", .{ display_mode.*.w, display_mode.*.h });
+    log.info("push constant size: {Bi}", .{@sizeOf(gpu.DrawPushConstants)});
 
     const gfx: Gfx = try .init(static_allocator, &window, debug_mode);
     defer gfx.deinit(static_allocator, debug_mode);
@@ -129,24 +126,25 @@ pub fn main(init: std.process.Init) !void {
     const imm: ImmediateContext = try .init(&gfx, gfx.graphics_queue_family_index);
     defer imm.deinit(&gfx);
 
+    var buffers: resource.BufferArray = .empty;
+    var images: resource.ImageArray = .empty;
+    var samplers: resource.SamplerArray = .empty;
+
     const scene_data_buffer: gpu.Buffer = try .init(&gfx, @sizeOf(gpu.SceneData), 0, .{ .uniform_buffer = true, .shader_device_address = true }, .auto, true);
     try main_deletion_queue.push(.{ .gpu_buffer = scene_data_buffer });
+    const scene_data_handle = try buffers.append(static_allocator, scene_data_buffer, 0);
+    _ = scene_data_handle;
 
-    const material_data_buffer: gpu.Buffer = try .init(&gfx, @sizeOf(material.GltfMetallicRoughness.Constants), 0, .{ .uniform_buffer = true, .shader_device_address = true }, .auto, true);
-    try main_deletion_queue.push(.{ .gpu_buffer = material_data_buffer });
+    const material_constants: gpu.Buffer = try .init(&gfx, @sizeOf(material.GltfMetallicRoughness.Constants), 0, .{ .uniform_buffer = true, .shader_device_address = true }, .auto, true);
+    try main_deletion_queue.push(.{ .gpu_buffer = material_constants });
+    const material_constants_handle = try buffers.append(static_allocator, material_constants, 0);
 
-    var textures: TextureArray = .empty;
-    var samplers: SamplerArray = .empty;
-
-    log.info("push constant size: {Bi}", .{@sizeOf(gpu.DrawPushConstants)});
-
-    const default = try initDefaultData(static_allocator, &gfx, &imm, &textures, &samplers, &main_deletion_queue);
-    _ = default;
+    const default_data = try initDefaultData(static_allocator, &gfx, &imm, &images, &samplers, &main_deletion_queue);
 
     const heap_properties = gfx.getDescriptorHeapProperties();
 
     // draw_image, scene_data_buffer, material_data_buffer, textures
-    const resource_count = textures.items.items.len + gpu.textures_slot;
+    const resource_count = images.items.items.len + gpu.textures_slot;
 
     const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, @intCast(resource_count), &heap_properties);
     defer resource_heap.deinit(&gfx);
@@ -155,8 +153,8 @@ pub fn main(init: std.process.Init) !void {
     defer sampler_heap.deinit(&gfx);
 
     try resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, gpu.draw_image_slot);
-    try resource_heap.writeBuffers(&gfx, &.{ scene_data_buffer, material_data_buffer }, .uniform_buffer, gpu.scene_data_slot);
-    try resource_heap.writeImages(&gfx, textures.items.items, .sampled_image, gpu.textures_slot);
+    try resource_heap.writeBuffers(&gfx, &.{ scene_data_buffer, material_constants }, .uniform_buffer, gpu.scene_data_slot);
+    try resource_heap.writeImages(&gfx, images.items.items, .sampled_image, gpu.textures_slot);
     try sampler_heap.writeSamplers(&gfx, samplers.items.items, 0);
 
     const compute_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
@@ -222,6 +220,28 @@ pub fn main(init: std.process.Init) !void {
     defer imgui_ctx.deinit();
 
     var scene_data = std.mem.zeroes(gpu.SceneData);
+    var material_resources = std.mem.zeroes(material.GltfMetallicRoughness.Resources);
+    material_resources.color_image = default_data.white_image;
+    material_resources.color_sampler = default_data.linear_sampler;
+    material_resources.metal_rough_image = default_data.white_image;
+    material_resources.metal_rough_sampler = default_data.linear_sampler;
+    material_resources.data_buffer = material_constants_handle;
+    const default_material_data: material.Instance = .{
+        .pass_type = .main_color,
+        .pipeline = gltf_metallic_roughness.opaque_pipeline,
+    };
+    _ = default_material_data;
+
+    const scene_uniform_data: material.GltfMetallicRoughness.Constants = .{
+        .color_factors = .{ 1, 1, 1, 1 },
+        .metal_rough_factors = .{ 1, 0.5, 0, 0 },
+        .color_image_index = images.descriptorIndex(material_resources.color_image).?,
+        .color_sampler_index = samplers.descriptorIndex(material_resources.color_sampler).?,
+        .metal_rough_image_index = images.descriptorIndex(material_resources.metal_rough_image).?,
+        .metal_rough_sampler_index = samplers.descriptorIndex(material_resources.metal_rough_sampler).?,
+    };
+    try material_constants.mapCopyData(&gfx, std.mem.asBytes(&scene_uniform_data), 0);
+
     var render_scale: f32 = 1.0;
     var texture_index: u32 = 0;
     var sampler_index: u32 = 0;
@@ -729,8 +749,8 @@ fn initDefaultData(
     allocator: std.mem.Allocator,
     gfx: *const Gfx,
     imm: *const ImmediateContext,
-    textures: *TextureArray,
-    samplers: *SamplerArray,
+    textures: *resource.ImageArray,
+    samplers: *resource.SamplerArray,
     deletion_queue: *DeletionQueue,
 ) !DefaultData {
     const checkerboard_size = 16;
@@ -745,7 +765,7 @@ fn initDefaultData(
         std.mem.asBytes(&checkerboard),
     );
     try deletion_queue.push(.{ .gpu_image = checkerboard_image });
-    const checkerboard_image_handle = try textures.append(allocator, checkerboard_image);
+    const checkerboard_image_handle = try textures.append(allocator, checkerboard_image, 0);
 
     const white_image: gpu.Image = try .initWithData(
         gfx,
@@ -757,7 +777,7 @@ fn initDefaultData(
         std.mem.asBytes(&Rgba.white),
     );
     try deletion_queue.push(.{ .gpu_image = white_image });
-    const white_image_handle = try textures.append(allocator, white_image);
+    const white_image_handle = try textures.append(allocator, white_image, 1);
 
     const grey_image: gpu.Image = try .initWithData(
         gfx,
@@ -769,7 +789,7 @@ fn initDefaultData(
         std.mem.asBytes(&Rgba.grey),
     );
     try deletion_queue.push(.{ .gpu_image = grey_image });
-    const grey_image_handle = try textures.append(allocator, grey_image);
+    const grey_image_handle = try textures.append(allocator, grey_image, 2);
 
     const black_image: gpu.Image = try .initWithData(
         gfx,
@@ -781,13 +801,13 @@ fn initDefaultData(
         std.mem.asBytes(&Rgba.black),
     );
     try deletion_queue.push(.{ .gpu_image = black_image });
-    const black_image_handle = try textures.append(allocator, black_image);
+    const black_image_handle = try textures.append(allocator, black_image, 3);
 
     const nearest_sampler = vkinit.samplerCreateInfo(.nearest);
-    const nearest_sampler_handle = try samplers.append(allocator, nearest_sampler);
+    const nearest_sampler_handle = try samplers.append(allocator, nearest_sampler, 0);
 
     const linear_sampler = vkinit.samplerCreateInfo(.linear);
-    const linear_sampler_handle = try samplers.append(allocator, linear_sampler);
+    const linear_sampler_handle = try samplers.append(allocator, linear_sampler, 1);
 
     return .{
         .white_image = white_image_handle,
