@@ -15,6 +15,7 @@ const material = @import("material.zig");
 
 const Gfx = @import("Gfx.zig");
 const Window = @import("Window.zig");
+const Camera = @import("Camera.zig");
 const Swapchain = @import("Swapchain.zig");
 const FrameData = @import("FrameData.zig");
 const CommandBuffer = vk.CommandBufferProxy;
@@ -300,11 +301,19 @@ pub fn main(init: std.process.Init) !void {
     try materials.mapCopyData(&gfx, std.mem.asBytes(&scene_uniform_data), 0);
 
     var main_draw_ctx: DrawContext = .{ .opaque_surfaces = .empty };
+    var main_camera: Camera = .{ .pitch = 0, .yaw = 0, .position = .{ 0, 0, 5 }, .velocity = @splat(0) };
     var render_scale: f32 = 1.0;
     var render_loop_state: RenderLoopState = .{};
+    var last_tick = sdl.SDL_GetTicks();
     var fullscreen = false;
     var running = true;
     while (running) {
+        const ticks = sdl.SDL_GetTicks();
+        const delta = ticks - last_tick;
+        last_tick = ticks;
+
+        const delta_time = @as(f32, @floatFromInt(delta)) / std.time.ms_per_s;
+
         var event: sdl.SDL_Event = undefined;
         while (sdl.SDL_PollEvent(&event)) {
             switch (event.type) {
@@ -325,6 +334,7 @@ pub fn main(init: std.process.Init) !void {
                 else => {},
             }
 
+            main_camera.processSdlEvent(&event, delta_time);
             _ = imgui.ImGui_ImplSDL3_ProcessEvent(@ptrCast(&event));
         }
 
@@ -375,9 +385,14 @@ pub fn main(init: std.process.Init) !void {
         const swapchain_image = swapchain.images[image_index];
 
         const aspect_ratio = math.aspectRatio(draw_extent.width, draw_extent.height);
-        scene_data.view = math.mat.lookAtRh(.{ 0, 0, 5 }, .{ 0, 0, 0 }, .{ 0, 1, 0 });
-        scene_data.proj = math.mat.perspectiveFovRh(std.math.degreesToRadians(70), aspect_ratio, 10000, 0.1);
-        scene_data.view_proj = math.mat.mul(scene_data.proj, scene_data.view);
+
+        main_camera.update();
+        const view = main_camera.getViewMatrix();
+        const projection = math.mat.perspectiveFovRh(std.math.degreesToRadians(70), aspect_ratio, 10000, 0.1);
+
+        scene_data.view = view;
+        scene_data.proj = projection;
+        scene_data.view_proj = math.mat.mul(projection, view);
         scene_data.ambient_color = .{ 0.1, 0.1, 0.1, 0.1 };
         scene_data.sunlight_color = .{ 1, 1, 1, 1 };
         scene_data.sunlight_direction = math.vec.normalize(Vec4{ 0, 1, 0.5, 1 });

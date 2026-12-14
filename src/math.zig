@@ -387,6 +387,178 @@ pub const mat = struct {
         }
     }
 
+    pub fn determinant(m: anytype) Child(Child(@TypeOf(m))) {
+        const M = @TypeOf(m);
+        const V = Child(@TypeOf(m));
+        const T = Child(V);
+
+        switch (M) {
+            Mat2 => return (m[0][0] * m[1][1]) - (m[1][0] * m[0][1]),
+            Mat3 => {
+                const a = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]);
+                const b = m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]);
+                const c = m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+                return a - b + c;
+            },
+            Mat4 => {
+                // https://gitlab.com/libeigen/eigen/-/blob/master/Eigen/src/LU/arch/InverseSize4.h
+
+                const a = @shuffle(T, m[0], m[1], mask.movelh);
+                const b = @shuffle(T, m[1], m[0], mask.movehl);
+                const c = @shuffle(T, m[2], m[3], mask.movelh);
+                const d = @shuffle(T, m[3], m[2], mask.movehl);
+
+                const mask0 = Vec4i{ 3, 3, 0, 0 };
+                const mask1 = Vec4i{ 1, 1, 2, 2 };
+                const mask2 = Vec4i{ 2, 3, 0, 1 };
+                const mask3 = Vec4i{ 3, 3, 1, 1 };
+
+                var ab = @shuffle(T, a, undefined, mask0) * b;
+                ab -= @shuffle(T, a, undefined, mask1) * @shuffle(T, b, undefined, mask2);
+
+                var dc = @shuffle(T, d, undefined, mask0) * c;
+                dc -= @shuffle(T, d, undefined, mask1) * @shuffle(T, c, undefined, mask2);
+
+                var det_a = @shuffle(T, a, undefined, mask3) * a;
+                det_a -= @shuffle(T, det_a, undefined, mask.movehl_1);
+
+                var det_b = @shuffle(T, b, undefined, mask3) * b;
+                det_b -= @shuffle(T, det_b, undefined, mask.movehl_1);
+
+                var det_c = @shuffle(T, c, undefined, mask3) * c;
+                det_c -= @shuffle(T, det_c, undefined, mask.movehl_1);
+
+                var det_d = @shuffle(T, d, undefined, mask3) * d;
+                det_d -= @shuffle(T, det_d, undefined, mask.movehl_1);
+
+                var x = @shuffle(T, dc, undefined, Vec4i{ 0, 2, 1, 3 }) * ab;
+                x += @shuffle(T, x, undefined, mask.movehl_1);
+                x += @shuffle(T, x, undefined, Vec4i{ 1, 0, 0, 0 });
+
+                const d1 = det_a * det_d;
+                const d2 = det_b * det_c;
+
+                const det = (d1 + d2) - x;
+
+                return det[0];
+            },
+            else => @compileError("unsupported type: " ++ @typeName(M)),
+        }
+    }
+
+    pub fn inverse(m: anytype) @TypeOf(m) {
+        const M = @TypeOf(m);
+        const V = Child(@TypeOf(m));
+        const T = Child(V);
+
+        switch (M) {
+            Mat2 => {
+                const rd = 1 / determinant(m);
+
+                const m0 = @shuffle(T, m[0], m[1], Vec4i{ -2, 1, -1, 0 });
+                const m1 = @Vector(4, T){ rd, -rd, -rd, rd };
+
+                const a0 = m0 * m1;
+
+                const f0 = @shuffle(T, a0, undefined, Vec2i{ 0, 1 });
+                const f1 = @shuffle(T, a0, undefined, Vec2i{ 2, 3 });
+
+                return .{ f0, f1 };
+            },
+            Mat3 => {
+                // https://www.onlinemathstutor.org/post/3x3_inverses
+
+                const a = vec.cross(m[1], m[2]);
+                const b = vec.cross(m[2], m[0]);
+                const c = vec.cross(m[0], m[1]);
+
+                const inv = mat.transpose(Mat3{ a, b, c });
+
+                const det = vec.dot(m[0], a);
+                const rq = 1 / det;
+
+                return mulS(inv, rq);
+            },
+            Mat4 => {
+                // https://gitlab.com/libeigen/eigen/-/blob/master/Eigen/src/LU/arch/InverseSize4.h
+
+                const Vec = @Vector(vec.size(V), T);
+
+                const a = @shuffle(T, m[0], m[1], mask.movelh);
+                const b = @shuffle(T, m[1], m[0], mask.movehl);
+                const c = @shuffle(T, m[2], m[3], mask.movelh);
+                const d = @shuffle(T, m[3], m[2], mask.movehl);
+
+                const mask0 = Vec4i{ 3, 3, 0, 0 };
+                const mask1 = Vec4i{ 1, 1, 2, 2 };
+                const mask2 = Vec4i{ 2, 3, 0, 1 };
+                const mask3 = Vec4i{ 3, 3, 1, 1 };
+
+                var ab = @shuffle(T, a, undefined, mask0) * b;
+                ab -= @shuffle(T, a, undefined, mask1) * @shuffle(T, b, undefined, mask2);
+
+                var dc = @shuffle(T, d, undefined, mask0) * c;
+                dc -= @shuffle(T, d, undefined, mask1) * @shuffle(T, c, undefined, mask2);
+
+                var det_a = @shuffle(T, a, undefined, mask3) * a;
+                det_a -= @shuffle(T, det_a, undefined, mask.movehl_1);
+
+                var det_b = @shuffle(T, b, undefined, mask3) * b;
+                det_b -= @shuffle(T, det_b, undefined, mask.movehl_1);
+
+                var det_c = @shuffle(T, c, undefined, mask3) * c;
+                det_c -= @shuffle(T, det_c, undefined, mask.movehl_1);
+
+                var det_d = @shuffle(T, d, undefined, mask3) * d;
+                det_d -= @shuffle(T, det_d, undefined, mask.movehl_1);
+
+                var x = @shuffle(T, dc, undefined, Vec4i{ 0, 2, 1, 3 }) * ab;
+                x += @shuffle(T, x, undefined, mask.movehl_1);
+                x += @shuffle(T, x, undefined, Vec4i{ 1, 0, 0, 0 });
+
+                const d1 = det_a * det_d;
+                const d2 = det_b * det_c;
+
+                const t = (d1 + d2) - x;
+
+                const det = @shuffle(T, t, undefined, Vec4i{ 0, 0, 0, 0 });
+                var rd = @as(Vec, @splat(1)) / det;
+
+                var id = @shuffle(T, c, undefined, Vec4i{ 0, 0, 2, 2 }) * @shuffle(T, ab, undefined, mask.movelh_1);
+                id += @shuffle(T, c, undefined, Vec4i{ 1, 1, 3, 3 }) * @shuffle(T, ab, undefined, mask.movehl_1);
+                id = (d * @shuffle(T, det_a, undefined, Vec4i{ 0, 0, 0, 0 })) - id;
+
+                var ia = @shuffle(T, b, undefined, Vec4i{ 0, 0, 2, 2 }) * @shuffle(T, dc, undefined, mask.movelh_1);
+                ia += @shuffle(T, b, undefined, Vec4i{ 1, 1, 3, 3 }) * @shuffle(T, dc, undefined, mask.movehl_1);
+                ia = (a * @shuffle(T, det_d, undefined, Vec4i{ 0, 0, 0, 0 })) - ia;
+
+                var ib = d * @shuffle(T, ab, undefined, Vec4i{ 3, 0, 3, 0 });
+                ib -= @shuffle(T, d, undefined, Vec4i{ 1, 0, 3, 2 }) * @shuffle(T, ab, undefined, Vec4i{ 2, 1, 2, 1 });
+                ib = (c * @shuffle(T, det_b, undefined, Vec4i{ 0, 0, 0, 0 })) - ib;
+
+                var ic = a * @shuffle(T, dc, undefined, Vec4i{ 3, 0, 3, 0 });
+                ic -= @shuffle(T, a, undefined, Vec4i{ 1, 0, 3, 2 }) * @shuffle(T, dc, undefined, Vec4i{ 2, 1, 2, 1 });
+                ic = (b * @shuffle(T, det_c, undefined, Vec4i{ 0, 0, 0, 0 })) - ic;
+
+                const sign = Vec{ 1, -1, -1, 1 };
+                rd *= sign;
+
+                ia *= rd;
+                ib *= rd;
+                ic *= rd;
+                id *= rd;
+
+                const m0 = @shuffle(T, ia, ib, Vec4i{ 3, 1, -4, -2 });
+                const m1 = @shuffle(T, ia, ib, Vec4i{ 2, 0, -3, -1 });
+                const m2 = @shuffle(T, ic, id, Vec4i{ 3, 1, -4, -2 });
+                const m3 = @shuffle(T, ic, id, Vec4i{ 2, 0, -3, -1 });
+
+                return .{ m0, m1, m2, m3 };
+            },
+            else => @compileError("unsupported type: " ++ @typeName(M)),
+        }
+    }
+
     pub fn transpose(m: anytype) @TypeOf(m) {
         const M = @TypeOf(m);
         const Base = Child(Child(M));
@@ -706,6 +878,87 @@ test "mat.mulV" {
     try expectVecApproxEqAbs(Vec2{ 102, 37 }, v);
 }
 
+test "mat.determinant" {
+    const tolerance = 0.0001;
+
+    const a = Mat4{
+        .{ 2, 1, 9, 3 },
+        .{ 8, 9, 2, 1 },
+        .{ 6, 4, 2, 9 },
+        .{ 7, 0, 1, 3 },
+    };
+
+    try testing.expectApproxEqRel(3961, mat.determinant(a), tolerance);
+
+    const b = Mat2{
+        .{ 4, 6 },
+        .{ 3, 8 },
+    };
+
+    try testing.expectApproxEqRel(14, mat.determinant(b), tolerance);
+
+    const c = Mat3{
+        .{ 6, 1, 1 },
+        .{ 4, -2, 5 },
+        .{ 2, 8, 7 },
+    };
+
+    try testing.expectApproxEqRel(-306, mat.determinant(c), tolerance);
+}
+
+test "mat.inverse" {
+    const a = Mat2{
+        .{ 4, 6 },
+        .{ 3, 8 },
+    };
+
+    const b = mat.inverse(a);
+
+    try expectMatApproxEqAbs(
+        Mat2{
+            .{ 1.0 / 14.0 * 8, 1.0 / 14.0 * -6 },
+            .{ 1.0 / 14.0 * -3, 1.0 / 14.0 * 4 },
+        },
+        b,
+    );
+
+    const x = Mat3{
+        .{ 6, 1, 1 },
+        .{ 4, -2, 5 },
+        .{ 2, 8, 7 },
+    };
+
+    const y = mat.inverse(x);
+
+    try expectMatApproxEqAbs(
+        Mat3{
+            .{ 1.0 / 306.0 * 54, 1.0 / 306.0 * -1, 1.0 / 306.0 * -7 },
+            .{ 1.0 / 306.0 * 18, 1.0 / 306.0 * -40, 1.0 / 306.0 * 26 },
+            .{ 1.0 / 306.0 * -36, 1.0 / 306.0 * 46, 1.0 / 306.0 * 16 },
+        },
+        y,
+    );
+
+    const u = Mat4{
+        .{ 2, 1, 9, 3 },
+        .{ 8, 9, 2, 1 },
+        .{ 6, 4, 2, 9 },
+        .{ 7, 0, 1, 3 },
+    };
+
+    const v = mat.inverse(u);
+
+    try expectMatApproxEqAbs(
+        Mat4{
+            .{ 1.0 / 3961.0 * -47, 1.0 / 3961.0 * 99, 1.0 / 3961.0 * -211, 1.0 / 3961.0 * 647 },
+            .{ 1.0 / 3961.0 * -58, 1.0 / 3961.0 * 375, 1.0 / 3961.0 * 161, 1.0 / 3961.0 * -550 },
+            .{ 1.0 / 3961.0 * 473, 1.0 / 3961.0 * 15, 1.0 / 3961.0 * -152, 1.0 / 3961.0 * -22 },
+            .{ 1.0 / 3961.0 * -48, 1.0 / 3961.0 * -236, 1.0 / 3961.0 * 543, 1.0 / 3961.0 * -182 },
+        },
+        v,
+    );
+}
+
 test "mat.transpose" {
     const a = Mat4{
         .{ 1, 2, 3, 4 },
@@ -971,6 +1224,18 @@ pub const quat = struct {
     // ZYX rotation order
     pub fn fromEuler(angles: Vec3) Quat {
         return fromEulerWithOrder(angles, .zyx);
+    }
+
+    pub fn axisAngle(angle: f32, axis: Vec3) Quat {
+        const half_angle = angle * 0.5;
+        const s = @sin(half_angle);
+
+        return .{
+            axis[0] * s,
+            axis[1] * s,
+            axis[2] * s,
+            @cos(half_angle),
+        };
     }
 };
 
