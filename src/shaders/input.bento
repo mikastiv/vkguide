@@ -4,8 +4,7 @@ module input;
 export struct PushConstants {
 	render_matrix: f32x4x4,
 	vertex_buffer: u64,
-	texture_index: u32,
-	sampler_index: u32,
+	material_index: u32,
 	texture_base_slot: u32,
 }
 

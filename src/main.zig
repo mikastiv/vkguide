@@ -188,9 +188,10 @@ pub fn main(init: std.process.Init) !void {
     const scene_data_handle = try buffers.append(static_allocator, scene_data_buffer, 0);
     _ = scene_data_handle;
 
-    const material_constants: gpu.Buffer = try .init(&gfx, @sizeOf(material.GltfMetallicRoughness.Constants), 0, .{ .uniform_buffer = true, .shader_device_address = true }, .auto, true);
-    try main_deletion_queue.push(.{ .gpu_buffer = material_constants });
-    const material_constants_handle = try buffers.append(static_allocator, material_constants, 0);
+    const material_size = @sizeOf(material.GltfMetallicRoughness.Constants) * material.max_count;
+    const materials: gpu.Buffer = try .init(&gfx, material_size, 0, .{ .storage_buffer = true, .shader_device_address = true }, .auto, true);
+    try main_deletion_queue.push(.{ .gpu_buffer = materials });
+    const materials_handle = try buffers.append(static_allocator, materials, 0);
 
     const default_data = try initDefaultData(static_allocator, &gfx, &imm, &images, &samplers, &main_deletion_queue);
 
@@ -206,7 +207,8 @@ pub fn main(init: std.process.Init) !void {
     defer sampler_heap.deinit(&gfx);
 
     try resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, gpu.draw_image_slot);
-    try resource_heap.writeBuffers(&gfx, &.{ scene_data_buffer, material_constants }, .uniform_buffer, gpu.scene_data_slot);
+    try resource_heap.writeBuffers(&gfx, &.{scene_data_buffer}, .uniform_buffer, gpu.scene_data_slot);
+    try resource_heap.writeBuffers(&gfx, &.{materials}, .storage_buffer, gpu.materials_slot);
     try resource_heap.writeImages(&gfx, images.items.items, .sampled_image, gpu.textures_slot);
     try sampler_heap.writeSamplers(&gfx, samplers.items.items, 0);
 
@@ -232,32 +234,6 @@ pub fn main(init: std.process.Init) !void {
     compute_data.data1 = .{ 0.1, 0.2, 0.4, 0.97 };
     try background_effects.append(static_allocator, .{ .name = "sky", .pipeline = sky_pipeline, .data = compute_data });
 
-    const vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
-        gpu.heapConstantOffsetMapping(0, 0, .{ .uniform_buffer_ext = true }, gpu.scene_data_slot * resource_heap.stride, resource_heap.stride),
-        gpu.heapPushAddressMapping(0, 1, .{ .read_write_storage_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "vertex_buffer")),
-    };
-    const fragment_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
-        gpu.heapPushDataMapping(0, 0, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "resource_heap_texture_base_slot")),
-        gpu.heapPushDataMapping(0, 1, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "sampler_heap_base_slot")),
-    };
-    const mesh_pipeline = try gpu.createGraphicsPipeline(&gfx, .{
-        .vertex_shader = @alignCast(@embedFile("shader.colored_triangle_mesh.vert")),
-        .fragment_shader = @alignCast(@embedFile("shader.tex_image.frag")),
-        .topology = .triangle_list,
-        .mode = .fill,
-        .cull_mode = .{ .back = true },
-        .front_face = .counter_clockwise,
-        .format = draw_image.format,
-        .blend_enable = .false,
-        .blend_mode = .additive,
-        .depth_format = depth_image.format,
-        .depth_write_enable = .true,
-        .depth_compare_op = .greater_or_equal,
-        .vertex_mappings = vertex_mappings,
-        .fragment_mappings = fragment_mappings,
-    });
-    try main_deletion_queue.push(.{ .pipeline = mesh_pipeline });
-
     const gltf_metallic_roughness: material.GltfMetallicRoughness = try .init(&gfx, draw_image.format, depth_image.format, &resource_heap);
     try main_deletion_queue.push(.{ .gltf_metallic_roughness = gltf_metallic_roughness });
 
@@ -278,7 +254,7 @@ pub fn main(init: std.process.Init) !void {
     material_resources.color_sampler = default_data.linear_sampler;
     material_resources.metal_rough_image = default_data.white_image;
     material_resources.metal_rough_sampler = default_data.linear_sampler;
-    material_resources.data_buffer = material_constants_handle;
+    material_resources.data_buffer = materials_handle;
     const default_material_data: material.GltfMaterial = .{
         .data = .{
             .pass_type = .main_color,
@@ -311,12 +287,10 @@ pub fn main(init: std.process.Init) !void {
         .metal_rough_image_index = images.descriptorIndex(material_resources.metal_rough_image).?,
         .metal_rough_sampler_index = samplers.descriptorIndex(material_resources.metal_rough_sampler).?,
     };
-    try material_constants.mapCopyData(&gfx, std.mem.asBytes(&scene_uniform_data), 0);
+    try materials.mapCopyData(&gfx, std.mem.asBytes(&scene_uniform_data), 0);
 
     var main_draw_ctx: DrawContext = .{ .opaque_surfaces = .empty };
     var render_scale: f32 = 1.0;
-    var texture_index: u32 = 0;
-    var sampler_index: u32 = 0;
     var draw_extent: vk.Extent2D = .{ .width = draw_image.extent.width, .height = draw_image.extent.height };
     var frame_number: u64 = 0;
     var current_frame: u64 = 0;
@@ -412,9 +386,6 @@ pub fn main(init: std.process.Init) !void {
 
         if (imgui.igBegin("background", null, 0)) {
             _ = imgui.igSliderFloat("Render Scale", &render_scale, 0.3, 1.0, null, 0);
-
-            _ = imgui.igSliderInt("Texture Index", @ptrCast(&texture_index), 0, 3, null, 0);
-            _ = imgui.igSliderInt("Sampler Index", @ptrCast(&sampler_index), 0, 1, null, 0);
 
             imgui.igText("Selected effect: %s", effect.name.ptr);
 
@@ -536,8 +507,7 @@ fn drawGeometry(
         const push: gpu.DrawPushConstants = .{
             .world_matrix = draw.transform,
             .vertex_buffer = draw.vertex_buffer_address,
-            .texture_index = 0,
-            .sampler_index = 0,
+            .material_index = 0,
             .resource_heap_texture_base_slot = gpu.textures_slot,
             .sampler_heap_base_slot = 0,
         };

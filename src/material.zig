@@ -6,6 +6,8 @@ const resource = @import("resource.zig");
 
 const Gfx = @import("Gfx.zig");
 
+pub const max_count = 256;
+
 pub const Pass = enum(u8) {
     main_color,
     transparent,
@@ -51,14 +53,14 @@ pub const GltfMetallicRoughness = struct {
     ) !GltfMetallicRoughness {
         const vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
             gpu.heapConstantOffsetMapping(0, 0, .{ .uniform_buffer_ext = true }, resource_heap.stride * gpu.scene_data_slot, resource_heap.stride),
-            gpu.heapConstantOffsetMapping(0, 1, .{ .uniform_buffer_ext = true }, resource_heap.stride * gpu.material_constants_slot, resource_heap.stride),
+            gpu.heapConstantOffsetMapping(0, 1, .{ .read_write_storage_buffer_ext = true }, resource_heap.stride * gpu.materials_slot, resource_heap.stride),
             gpu.heapPushAddressMapping(0, 2, .{ .read_write_storage_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "vertex_buffer")),
         };
         const fragment_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
             gpu.heapConstantOffsetMapping(0, 0, .{ .uniform_buffer_ext = true }, resource_heap.stride * gpu.scene_data_slot, resource_heap.stride),
-            gpu.heapConstantOffsetMapping(0, 1, .{ .uniform_buffer_ext = true }, resource_heap.stride * gpu.material_constants_slot, resource_heap.stride),
-            gpu.heapPushDataMapping(0, 2, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "resource_heap_texture_base_slot")),
-            gpu.heapPushDataMapping(0, 3, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "sampler_heap_base_slot")),
+            gpu.heapPushDataMapping(0, 1, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "resource_heap_texture_base_slot")),
+            gpu.heapPushDataMapping(0, 2, .{ .uniform_buffer_ext = true }, @offsetOf(gpu.DrawPushConstants, "sampler_heap_base_slot")),
+            gpu.heapConstantOffsetMapping(0, 3, .{ .read_write_storage_buffer_ext = true }, resource_heap.stride * gpu.materials_slot, resource_heap.stride),
         };
 
         var pipeline_settings: gpu.PipelineCreateSettings = .{

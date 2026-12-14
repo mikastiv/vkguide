@@ -16,7 +16,7 @@ const Mat4 = math.Mat4;
 
 pub const draw_image_slot = 0;
 pub const scene_data_slot = 1;
-pub const material_constants_slot = 2;
+pub const materials_slot = 2;
 pub const textures_slot = 3;
 
 pub const Vertex = extern struct {
@@ -36,8 +36,7 @@ pub const ComputePushConstants = extern struct {
 pub const DrawPushConstants = extern struct {
     world_matrix: Mat4,
     vertex_buffer: vk.DeviceAddress,
-    texture_index: u32,
-    sampler_index: u32,
+    material_index: u32,
     resource_heap_texture_base_slot: u32,
     sampler_heap_base_slot: u32,
 };

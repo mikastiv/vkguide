@@ -4,9 +4,9 @@ import input;
 struct Input {
 	[[immediate(0)]] push: input::PushConstants,
 	[[constant(0)]] scene_data: input::SceneData,
-	[[constant(1)]] material_data: input::GltfMaterialData,
-	[[constant(2), heap]] textures: [array;_][texture;2]f32,
-	[[constant(3), heap]] samplers: [array;_]sampler,
+	[[constant(1), heap]] textures: [array;_][texture;2]f32,
+	[[constant(2), heap]] samplers: [array;_]sampler,
+	[[storage(0)]] materials: [array;_]input::GltfMaterialData,
 	[[location(0)]] normal: f32x3,
 	[[location(1)]] color: f32x3,
 	[[location(2)]] uv: f32x2,
@@ -22,8 +22,9 @@ fn main(input: Input) -> Output {
 	let normal = std::normalize(input.normal);
 	let light_value = std::max(std::dot(normal, sun_dir), 0.1);
 
-	let texture = input.textures[input.material_data.color_image_index];
-	let filter = input.samplers[input.material_data.color_sampler_index];
+	let material_index = input.push.material_index;
+	let texture = input.textures[input.materials[material_index].color_image_index];
+	let filter = input.samplers[input.materials[material_index].color_sampler_index];
 	let sampled: [sampled;2]f32 = { texture, filter };
 
 	let color = input.color * sampled.sample(input.uv).xyz;
