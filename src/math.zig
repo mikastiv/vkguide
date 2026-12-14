@@ -20,6 +20,17 @@ pub const Mat2 = [2]Vec2;
 pub const Mat3 = [3]Vec3;
 pub const Mat4 = [4]Vec4;
 
+pub fn scale(comptime T: type, v: T, factor: f32) T {
+    const v_float: f32 = @floatFromInt(v);
+    return @trunc(v_float * factor);
+}
+
+pub fn aspectRatio(width: u32, height: u32) f32 {
+    const w: f32 = @floatFromInt(width);
+    const h: f32 = @floatFromInt(height);
+    return w / h;
+}
+
 pub const vec2 = struct {
     pub inline fn toVec3(v: anytype, z: Child(@TypeOf(v))) [3]Child(@TypeOf(v)) {
         return .{ v[0], v[1], z };

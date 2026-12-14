@@ -38,6 +38,16 @@ const DefaultData = struct {
     linear_sampler: resource.SamplerHandle,
 };
 
+const RenderLoopState = struct {
+    // frame number since beginning
+    frame_number: u64 = 0,
+    // current cpu frame (< frame_overlap)
+    current_frame: u64 = 0,
+    next_signal_value: u64 = frame_overlap + 1,
+    resize_requested: bool = false,
+    stop_rendering: bool = false,
+};
+
 const Node = struct {
     parent: *Node,
     children: std.ArrayList(*Node),
@@ -291,12 +301,7 @@ pub fn main(init: std.process.Init) !void {
 
     var main_draw_ctx: DrawContext = .{ .opaque_surfaces = .empty };
     var render_scale: f32 = 1.0;
-    var draw_extent: vk.Extent2D = .{ .width = draw_image.extent.width, .height = draw_image.extent.height };
-    var frame_number: u64 = 0;
-    var current_frame: u64 = 0;
-    var next_signal_value: u64 = frame_overlap + 1;
-    var resize_requested = false;
-    var stop_rendering = false;
+    var render_loop_state: RenderLoopState = .{};
     var fullscreen = false;
     var running = true;
     while (running) {
@@ -304,9 +309,9 @@ pub fn main(init: std.process.Init) !void {
         while (sdl.SDL_PollEvent(&event)) {
             switch (event.type) {
                 sdl.SDL_EVENT_QUIT => running = false,
-                sdl.SDL_EVENT_WINDOW_MINIMIZED => stop_rendering = true,
-                sdl.SDL_EVENT_WINDOW_RESTORED => stop_rendering = false,
-                sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => resize_requested = true,
+                sdl.SDL_EVENT_WINDOW_MINIMIZED => render_loop_state.stop_rendering = true,
+                sdl.SDL_EVENT_WINDOW_RESTORED => render_loop_state.stop_rendering = false,
+                sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => render_loop_state.resize_requested = true,
                 sdl.SDL_EVENT_KEY_DOWN => {
                     switch (event.key.scancode) {
                         sdl.SDL_SCANCODE_F11 => {
@@ -323,24 +328,24 @@ pub fn main(init: std.process.Init) !void {
             _ = imgui.ImGui_ImplSDL3_ProcessEvent(@ptrCast(&event));
         }
 
-        if (stop_rendering) {
+        if (render_loop_state.stop_rendering) {
             sdl.SDL_Delay(100);
             continue;
         }
 
-        if (resize_requested) {
+        if (render_loop_state.resize_requested) {
             try gfx.device.deviceWaitIdle();
 
             const w, const h = window.getSize();
             swapchain = try .init(gpa, &gfx, w, h, swapchain);
 
-            resize_requested = false;
+            render_loop_state.resize_requested = false;
         }
 
-        draw_extent.width = @min(swapchain.extent.width, draw_image.extent.width);
-        draw_extent.height = @min(swapchain.extent.height, draw_image.extent.height);
-        draw_extent.width = @trunc(@as(f32, @floatFromInt(draw_extent.width)) * render_scale);
-        draw_extent.height = @trunc(@as(f32, @floatFromInt(draw_extent.height)) * render_scale);
+        const draw_extent: vk.Extent2D = .{
+            .width = math.scale(u32, @min(swapchain.extent.width, draw_image.extent.width), render_scale),
+            .height = math.scale(u32, @min(swapchain.extent.height, draw_image.extent.height), render_scale),
+        };
 
         main_draw_ctx.opaque_surfaces.clearRetainingCapacity();
 
@@ -356,21 +361,20 @@ pub fn main(init: std.process.Init) !void {
             try cube.draw(static_allocator, model, &main_draw_ctx);
         }
 
-        const frame = &frames[current_frame];
+        const frame = &frames[render_loop_state.current_frame];
         const image_index = try beginFrame(
             &gfx,
             &swapchain,
             frame.swapchain_semaphore,
             timeline_semaphore,
-            next_signal_value,
-            &resize_requested,
+            &render_loop_state,
         ) orelse continue;
 
         const render_semaphore = render_semaphores[image_index];
         const effect = &background_effects.items[current_background_effect];
         const swapchain_image = swapchain.images[image_index];
 
-        const aspect_ratio = @as(f32, @floatFromInt(draw_extent.width)) / @as(f32, @floatFromInt(draw_extent.height));
+        const aspect_ratio = math.aspectRatio(draw_extent.width, draw_extent.height);
         scene_data.view = math.mat.lookAtRh(.{ 0, 0, 5 }, .{ 0, 0, 0 }, .{ 0, 1, 0 });
         scene_data.proj = math.mat.perspectiveFovRh(std.math.degreesToRadians(70), aspect_ratio, 10000, 0.1);
         scene_data.view_proj = math.mat.mul(scene_data.proj, scene_data.view);
@@ -402,8 +406,8 @@ pub fn main(init: std.process.Init) !void {
 
         frame.deletion_queue.flush(&gfx);
 
-        try gfx.device.resetCommandPool(frames[current_frame].command_pool, .{});
-        const cmd = frames[current_frame].command_buffer;
+        try gfx.device.resetCommandPool(frames[render_loop_state.current_frame].command_pool, .{});
+        const cmd = frames[render_loop_state.current_frame].command_buffer;
 
         const cmd_begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit = true } };
         try cmd.beginCommandBuffer(&cmd_begin_info);
@@ -418,13 +422,7 @@ pub fn main(init: std.process.Init) !void {
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, depth_image.handle, .undefined, .general, .{ .depth = true });
 
-        drawGeometry(
-            cmd,
-            draw_image.view,
-            depth_image.view,
-            draw_extent,
-            &main_draw_ctx,
-        );
+        drawGeometry(cmd, draw_image.view, depth_image.view, draw_extent, &main_draw_ctx);
 
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, swapchain_image, .undefined, .general, .{ .color = true });
@@ -439,11 +437,14 @@ pub fn main(init: std.process.Init) !void {
 
         try cmd.endCommandBuffer();
 
-        try endFrame(&gfx, cmd, frame.swapchain_semaphore, render_semaphore, timeline_semaphore, next_signal_value);
-
-        current_frame = (current_frame + 1) % frame_overlap;
-        frame_number += 1;
-        next_signal_value += 1;
+        try endFrame(
+            &gfx,
+            cmd,
+            frame.swapchain_semaphore,
+            render_semaphore,
+            timeline_semaphore,
+            &render_loop_state,
+        );
 
         const present_info: vk.PresentInfoKHR = .{
             .wait_semaphore_count = 1,
@@ -456,14 +457,14 @@ pub fn main(init: std.process.Init) !void {
         const present_result = gfx.gfx_queue.presentKHR(&present_info) catch |err|
             switch (err) {
                 error.OutOfDateKHR => {
-                    resize_requested = true;
-                    break;
+                    render_loop_state.resize_requested = true;
+                    return;
                 },
                 else => return err,
             };
 
         if (present_result == .suboptimal_khr) {
-            resize_requested = true;
+            render_loop_state.resize_requested = true;
         }
     }
 
@@ -710,10 +711,9 @@ fn beginFrame(
     swapchain: *const Swapchain,
     swapchain_semaphore: vk.Semaphore,
     timeline_semaphore: vk.Semaphore,
-    signal_value: u64,
-    recreate_swapchain_pending: *bool,
+    render_loop_state: *RenderLoopState,
 ) !?u32 {
-    const wait_value = signal_value - frame_overlap;
+    const wait_value = render_loop_state.next_signal_value - frame_overlap;
 
     const semaphore_info = vkinit.semaphoreWaitInfo(timeline_semaphore, wait_value);
     const wait_result = try gfx.device.waitSemaphores(&semaphore_info, std.math.maxInt(u64));
@@ -726,14 +726,14 @@ fn beginFrame(
         .null,
     ) catch |err| switch (err) {
         error.OutOfDateKHR => {
-            recreate_swapchain_pending.* = true;
+            render_loop_state.resize_requested = true;
             return null;
         },
         else => return err,
     };
 
     if (next_image_result.result == .suboptimal_khr) {
-        recreate_swapchain_pending.* = true;
+        render_loop_state.resize_requested = true;
     }
 
     return next_image_result.image_index;
@@ -745,17 +745,21 @@ fn endFrame(
     swapchain_semaphore: vk.Semaphore,
     render_semaphore: vk.Semaphore,
     timeline_semaphore: vk.Semaphore,
-    signal_value: u64,
+    render_loop_state: *RenderLoopState,
 ) !void {
     const cmd_info = vkinit.commandBufferSubmitInfo(cmd.handle);
     const wait_info = vkinit.semaphoreSubmitInfo(swapchain_semaphore, .{ .all_commands = true }, 0);
     const signal_infos = [_]vk.SemaphoreSubmitInfo{
         vkinit.semaphoreSubmitInfo(render_semaphore, .{ .all_commands = true }, 0),
-        vkinit.semaphoreSubmitInfo(timeline_semaphore, .{ .all_commands = true }, signal_value),
+        vkinit.semaphoreSubmitInfo(timeline_semaphore, .{ .all_commands = true }, render_loop_state.next_signal_value),
     };
 
     const submit = vkinit.submitInfo(&cmd_info, @ptrCast(&wait_info), &signal_infos);
     try gfx.gfx_queue.submit2(@ptrCast(&submit), .null);
+
+    render_loop_state.current_frame = (render_loop_state.current_frame + 1) % frame_overlap;
+    render_loop_state.frame_number += 1;
+    render_loop_state.next_signal_value += 1;
 }
 
 fn checkerboardTexture(comptime size: usize, comptime color_a: Rgba, comptime color_b: Rgba) [size * size]Rgba {
