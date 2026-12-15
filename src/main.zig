@@ -339,8 +339,6 @@ pub fn main(init: std.process.Init) !void {
         }
 
         if (render_loop_state.resize_requested) {
-            try gfx.device.deviceWaitIdle();
-
             const w, const h = window.getSize();
             swapchain = try .init(gpa, &gfx, w, h, swapchain);
 
@@ -598,13 +596,13 @@ fn loadGltfMeshes(
     const binary = if (gltf.binary) |binary|
         binary
     else
-        try Gltf.loadUri(scratch_allocator, io, parent_dir, gltf.buffers.?[0].uri.?);
+        try Gltf.loadUri(scratch_allocator, io, parent_dir, gltf.buffers[0].uri.?);
 
     var meshes: std.ArrayList(gpu.MeshAsset) = .empty;
     var indices: std.ArrayList(u32) = .empty;
     var vertices: std.ArrayList(gpu.Vertex) = .empty;
 
-    for (gltf.meshes.?) |mesh| {
+    for (gltf.meshes) |mesh| {
         const name = try gpa.dupe(u8, mesh.name orelse "");
         var surfaces: std.ArrayList(gpu.GeometrySurface) = .empty;
 
@@ -613,11 +611,11 @@ fn loadGltfMeshes(
 
         for (mesh.primitives) |p| {
             const start_index = indices.items.len;
-            const count = gltf.accessors.?[p.indices.?].count;
+            const count = gltf.accessors[p.indices.?].count;
 
             // load indices
             {
-                const accessor = &gltf.accessors.?[p.indices.?];
+                const accessor = &gltf.accessors[p.indices.?];
                 try indices.ensureTotalCapacity(scratch_allocator, indices.items.len + accessor.count);
 
                 switch (accessor.componentType) {
@@ -638,7 +636,7 @@ fn loadGltfMeshes(
             }
 
             // load vertex positions
-            const position_accessor = &gltf.accessors.?[p.attributes.map.get("POSITION").?];
+            const position_accessor = &gltf.accessors[p.attributes.map.get("POSITION").?];
             const slice = try vertices.addManyAsSlice(scratch_allocator, position_accessor.count);
             {
                 var it = position_accessor.iterator(Vec3, &gltf, binary);
@@ -657,7 +655,7 @@ fn loadGltfMeshes(
             // load vertex normals
             const maybe_normals = p.attributes.map.get("NORMAL");
             if (maybe_normals) |normals| {
-                const accessor = &gltf.accessors.?[normals];
+                const accessor = &gltf.accessors[normals];
 
                 var it = accessor.iterator(Vec3, &gltf, binary);
                 var i: usize = 0;
@@ -669,7 +667,7 @@ fn loadGltfMeshes(
             // load UVs
             const maybe_uvs = p.attributes.map.get("TEXCOORD_0");
             if (maybe_uvs) |uvs| {
-                const accessor = &gltf.accessors.?[uvs];
+                const accessor = &gltf.accessors[uvs];
 
                 var it = accessor.iterator(Vec2, &gltf, binary);
                 var i: usize = 0;
@@ -681,7 +679,7 @@ fn loadGltfMeshes(
             // load vertex colors
             const maybe_colors = p.attributes.map.get("COLOR_0");
             if (maybe_colors) |colors| {
-                const accessor = &gltf.accessors.?[colors];
+                const accessor = &gltf.accessors[colors];
 
                 var it = accessor.iterator(Vec4, &gltf, binary);
                 var i: usize = 0;

@@ -54,6 +54,7 @@ pub fn init(
     }
 
     if (old_swapchain) |old| {
+        try gfx.device.deviceWaitIdle();
         old.deinit(allocator, gfx);
     }
 
