@@ -50,20 +50,21 @@ const RenderLoopState = struct {
 };
 
 const Node = struct {
-    parent: *Node,
-    children: std.ArrayList(*Node),
+    parent: u32,
+    children: std.ArrayList(u32),
     local_transform: Mat4,
     world_transform: Mat4,
     mesh: *MeshAsset,
 
-    fn updateTransform(self: *Node, parent_matrix: *const Mat4) void {
+    fn updateTransform(self: *Node, nodes: []Node, parent_matrix: *const Mat4) void {
         self.world_transform = math.mat.mul(parent_matrix, self.local_transform);
-        for (self.children.items) |child| {
-            child.updateTransform(self.world_transform);
+        for (self.children.items) |id| {
+            const child = &nodes[id];
+            child.updateTransform(nodes, self.world_transform);
         }
     }
 
-    fn draw(self: *const Node, allocator: std.mem.Allocator, top_matrix: Mat4, ctx: *DrawContext) !void {
+    fn draw(self: *const Node, allocator: std.mem.Allocator, nodes: []const Node, top_matrix: Mat4, ctx: *DrawContext) !void {
         const node_matrix = math.mat.mul(top_matrix, self.world_transform);
         for (self.mesh.surfaces) |*surface| {
             const def: RenderObject = .{
@@ -77,8 +78,9 @@ const Node = struct {
             try ctx.opaque_surfaces.append(allocator, def);
         }
 
-        for (self.children.items) |child| {
-            try child.draw(allocator, top_matrix, ctx);
+        for (self.children.items) |id| {
+            const child = &nodes[id];
+            try child.draw(allocator, nodes, top_matrix, ctx);
         }
     }
 };
@@ -202,7 +204,6 @@ pub fn main(init: std.process.Init) !void {
     const material_size = @sizeOf(material.GltfMetallicRoughness.Constants) * material.max_count;
     const materials: gpu.Buffer = try .init(&gfx, material_size, 0, .{ .storage_buffer = true, .shader_device_address = true }, .auto, true);
     try main_deletion_queue.push(.{ .gpu_buffer = materials });
-    const materials_handle = try buffers.append(static_allocator, materials, 0);
 
     const default_data = try initDefaultData(static_allocator, &gfx, &imm, &images, &samplers, &main_deletion_queue);
 
@@ -260,12 +261,6 @@ pub fn main(init: std.process.Init) !void {
     defer imgui_ctx.deinit();
 
     var scene_data = std.mem.zeroes(gpu.SceneData);
-    var material_resources = std.mem.zeroes(material.GltfMetallicRoughness.Resources);
-    material_resources.color_image = default_data.white_image;
-    material_resources.color_sampler = default_data.linear_sampler;
-    material_resources.metal_rough_image = default_data.white_image;
-    material_resources.metal_rough_sampler = default_data.linear_sampler;
-    material_resources.data_buffer = materials_handle;
     const default_material_data: material.GltfMaterial = .{
         .data = .{
             .pass_type = .main_color,
@@ -273,10 +268,10 @@ pub fn main(init: std.process.Init) !void {
         },
     };
 
-    var loaded_nodes: std.StringHashMap(Node) = .init(static_allocator);
+    var loaded_nodes: std.array_hash_map.String(Node) = .empty;
     for (test_mesh.?) |*mesh| {
         const node: Node = .{
-            .parent = undefined,
+            .parent = 0,
             .children = .empty,
             .local_transform = math.mat.identity(Mat4),
             .world_transform = math.mat.identity(Mat4),
@@ -287,16 +282,16 @@ pub fn main(init: std.process.Init) !void {
             surface.material = &default_material_data;
         }
 
-        try loaded_nodes.put(mesh.name, node);
+        try loaded_nodes.put(static_allocator, mesh.name, node);
     }
 
     const scene_uniform_data: material.GltfMetallicRoughness.Constants = .{
         .color_factors = .{ 1, 1, 1, 1 },
         .metal_rough_factors = .{ 1, 0.5, 0, 0 },
-        .color_image_index = images.descriptorIndex(material_resources.color_image).?,
-        .color_sampler_index = samplers.descriptorIndex(material_resources.color_sampler).?,
-        .metal_rough_image_index = images.descriptorIndex(material_resources.metal_rough_image).?,
-        .metal_rough_sampler_index = samplers.descriptorIndex(material_resources.metal_rough_sampler).?,
+        .color_image_index = images.descriptorIndex(default_data.white_image).?,
+        .color_sampler_index = samplers.descriptorIndex(default_data.linear_sampler).?,
+        .metal_rough_image_index = images.descriptorIndex(default_data.white_image).?,
+        .metal_rough_sampler_index = samplers.descriptorIndex(default_data.linear_sampler).?,
     };
     try materials.mapCopyData(&gfx, std.mem.asBytes(&scene_uniform_data), 0);
 
@@ -360,7 +355,7 @@ pub fn main(init: std.process.Init) !void {
         main_draw_ctx.opaque_surfaces.clearRetainingCapacity();
 
         const suzanne = loaded_nodes.get("Suzanne").?;
-        try suzanne.draw(static_allocator, math.mat.identity(Mat4), &main_draw_ctx);
+        try suzanne.draw(static_allocator, loaded_nodes.values(), math.mat.identity(Mat4), &main_draw_ctx);
 
         const cube = loaded_nodes.get("Cube").?;
         var x: i32 = -3;
@@ -368,7 +363,7 @@ pub fn main(init: std.process.Init) !void {
             const scale = math.mat.scaling(.{ 0.2, 0.2, 0.2 });
             const translation = math.mat.translation(.{ @floatFromInt(x), 1, 0 });
             const model = math.mat.mul(translation, scale);
-            try cube.draw(static_allocator, model, &main_draw_ctx);
+            try cube.draw(static_allocator, loaded_nodes.values(), model, &main_draw_ctx);
         }
 
         const frame = &frames[render_loop_state.current_frame];

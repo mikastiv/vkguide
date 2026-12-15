@@ -37,14 +37,6 @@ pub const GltfMetallicRoughness = struct {
         extra: [13]math.Vec4 = @splat(@splat(0)),
     };
 
-    pub const Resources = struct {
-        color_image: resource.ImageHandle,
-        color_sampler: resource.SamplerHandle,
-        metal_rough_image: resource.ImageHandle,
-        metal_rough_sampler: resource.SamplerHandle,
-        data_buffer: resource.BufferHandle,
-    };
-
     pub fn init(
         gfx: *const Gfx,
         format: vk.Format,
