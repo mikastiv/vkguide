@@ -550,9 +550,8 @@ fn drawGeometry(
     var blend_enable: vk.Bool32 = .false;
     cmd.setColorBlendEnableEXT(0, @ptrCast(&blend_enable));
 
-    const stages: [2]vk.ShaderStageFlags = .{ .{ .vertex = true }, .{ .fragment = true } };
     assert(shaders.len == 2);
-    cmd.bindShadersEXT(&stages, shaders);
+    cmd.bindShadersEXT(&.{ .{ .vertex = true }, .{ .fragment = true } }, shaders);
 
     var blend_mode: gpu.BlendMode = .additive;
     var blend_equation: vk.ColorBlendEquationEXT = .{
@@ -762,7 +761,6 @@ fn loadGltf(
     for (gltf.materials, 0..) |mat, i| {
         const new_mat: material.Instance = .{
             .id = @intCast(base_material_index + i),
-            .pass_type = if (mat.alphaMode == .BLEND) .transparent else .main_color,
             .pipeline = if (mat.alphaMode == .BLEND) metallic_roughness.transparent_pipeline else metallic_roughness.opaque_pipeline,
         };
         materials.appendAssumeCapacity(new_mat);
@@ -886,16 +884,13 @@ fn loadGltf(
                         switch (accessor.type) {
                             inline .VEC3, .VEC4 => |accessor_type| {
                                 const Color = [accessor_type.componentCount()]T;
+                                const color_size = @sizeOf(Color);
                                 var it = accessor.iterator(Color, &gltf, binary);
                                 var i: usize = 0;
                                 var c: Vec4 = .{ 0, 0, 0, 1 };
                                 while (it.next()) |color| : (i += 1) {
-                                    c[0] = color[0];
-                                    c[1] = color[1];
-                                    c[2] = color[2];
-                                    // c[3] = color[3];
+                                    @memcpy(std.mem.asBytes(&c)[0..color_size], std.mem.asBytes(&color));
                                     c = math.vec.div(c, divisor);
-
                                     slice[i].color = c;
                                 }
                             },

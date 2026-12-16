@@ -17,7 +17,6 @@ pub const Pass = enum(u8) {
 pub const Instance = struct {
     id: u32,
     pipeline: gpu.PipelineSettings,
-    pass_type: Pass,
 };
 
 pub const GltfMaterial = struct {
