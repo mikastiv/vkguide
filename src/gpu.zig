@@ -39,6 +39,7 @@ pub const ComputePushConstants = extern struct {
 pub const DrawPushConstants = extern struct {
     world_matrix: Mat4,
     vertex_buffer: vk.DeviceAddress,
+    frame_index: u32,
     material_index: u32,
     resource_heap_texture_base_slot: u32,
     sampler_heap_base_slot: u32,

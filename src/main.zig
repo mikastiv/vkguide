@@ -44,7 +44,7 @@ const RenderLoopState = struct {
     // frame number since beginning
     frame_number: u64 = 0,
     // current cpu frame (< frame_overlap)
-    current_frame: u64 = 0,
+    current_frame: u32 = 0,
     next_signal_value: u64 = frame_overlap + 1,
     resize_requested: bool = false,
     stop_rendering: bool = false,
@@ -124,6 +124,7 @@ const RenderObject = struct {
 
 const DrawContext = struct {
     opaque_surfaces: std.ArrayList(RenderObject),
+    frame_index: u32,
 };
 
 const debug_mode = builtin.mode == .debug;
@@ -189,16 +190,6 @@ pub fn main(init: std.process.Init) !void {
     const depth_image: gpu.Image = try .init(&gfx, .d32_sfloat, draw_image_extent, depth_image_usage, false);
     try main_deletion_queue.push(.{ .gpu_image = depth_image });
 
-    var frames: [frame_overlap]FrameData = .{
-        try .init(gpa, &gfx),
-        try .init(gpa, &gfx),
-    };
-    defer {
-        for (&frames) |*frame| {
-            frame.deinit(&gfx);
-        }
-    }
-
     const render_semaphores = try gpa.alloc(vk.Semaphore, swapchain.image_count);
     defer gpa.free(render_semaphores);
     for (render_semaphores) |*semaphore| {
@@ -227,10 +218,16 @@ pub fn main(init: std.process.Init) !void {
     var images: std.ArrayList(gpu.Image) = .empty;
     var samplers: std.ArrayList(vk.SamplerCreateInfo) = .empty;
 
-    const scene_data_buffer: gpu.Buffer = try .init(&gfx, @sizeOf(gpu.SceneData), 0, .{ .uniform_buffer = true, .shader_device_address = true }, .auto, true);
+    const scene_data_buffer: gpu.Buffer = try .init(
+        &gfx,
+        @sizeOf(gpu.SceneData) * frame_overlap,
+        0,
+        .{ .uniform_buffer = true, .shader_device_address = true },
+        .auto,
+        true,
+    );
     try main_deletion_queue.push(.{ .gpu_buffer = scene_data_buffer });
-    const scene_data_handle = try buffers.append(static_allocator, scene_data_buffer);
-    _ = scene_data_handle;
+    try buffers.append(static_allocator, scene_data_buffer);
 
     const material_size = @sizeOf(material.GltfMetallicRoughness.Constants) * material.max_count;
     const materials_buffer: gpu.Buffer = try .init(&gfx, material_size, 0, .{ .storage_buffer = true, .shader_device_address = true }, .auto, true);
@@ -297,13 +294,25 @@ pub fn main(init: std.process.Init) !void {
 
     try materials_buffer.mapCopyData(&gfx, std.mem.sliceAsBytes(material_resources.items), 0);
 
-    try resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, gpu.draw_image_slot);
-    try resource_heap.writeBuffers(&gfx, &.{scene_data_buffer}, .uniform_buffer, gpu.scene_data_slot);
-    try resource_heap.writeBuffers(&gfx, &.{materials_buffer}, .storage_buffer, gpu.materials_slot);
+    try resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, gpu.draw_image_slot); // 0
+    try resource_heap.writeBuffers(&gfx, @ptrCast(&scene_data_buffer), .uniform_buffer, gpu.scene_data_slot); // 1
+    try resource_heap.writeBuffers(&gfx, &.{materials_buffer}, .storage_buffer, gpu.materials_slot); // 2
     try resource_heap.writeImages(&gfx, images.items, .sampled_image, gpu.textures_slot);
     try sampler_heap.writeSamplers(&gfx, samplers.items, 0);
 
-    var main_draw_ctx: DrawContext = .{ .opaque_surfaces = .empty };
+    var frames: [frame_overlap]FrameData = .{
+        try .init(gpa, &gfx),
+        try .init(gpa, &gfx),
+    };
+    defer {
+        for (&frames) |*frame| {
+            frame.deinit(&gfx);
+        }
+    }
+
+    _ = scratch_arena.reset(.retain_capacity);
+
+    var main_draw_ctx: DrawContext = .{ .opaque_surfaces = .empty, .frame_index = 0 };
     var main_camera: Camera = .{ .pitch = 0, .yaw = 0, .position = .{ 0, 0, 5 }, .velocity = @splat(0) };
     var render_scale: f32 = 1.0;
     var render_loop_state: RenderLoopState = .{};
@@ -359,6 +368,7 @@ pub fn main(init: std.process.Init) !void {
         };
 
         main_draw_ctx.opaque_surfaces.clearRetainingCapacity();
+        main_draw_ctx.frame_index = render_loop_state.current_frame;
 
         try loaded_gltf.draw(static_allocator, loaded_nodes.items, materials.items, math.mat.identity(Mat4), &main_draw_ctx);
 
@@ -387,8 +397,8 @@ pub fn main(init: std.process.Init) !void {
         scene_data.ambient_color = .{ 0.1, 0.1, 0.1, 0.1 };
         scene_data.sunlight_color = .{ 1, 1, 1, 1 };
         scene_data.sunlight_direction = math.vec.normalize(Vec4{ 0, 1, 0.5, 1 });
-
-        try scene_data_buffer.mapCopyData(&gfx, std.mem.asBytes(&scene_data), 0);
+        const scene_data_offset = @sizeOf(@TypeOf(scene_data)) * render_loop_state.current_frame;
+        try scene_data_buffer.mapCopyData(&gfx, std.mem.asBytes(&scene_data), scene_data_offset);
 
         imgui.ImGui_ImplVulkan_NewFrame();
         imgui.ImGui_ImplSDL3_NewFrame();
@@ -514,6 +524,7 @@ fn drawGeometry(
         const push: gpu.DrawPushConstants = .{
             .world_matrix = draw.transform,
             .vertex_buffer = draw.vertex_buffer_address,
+            .frame_index = draw_ctx.frame_index,
             .material_index = draw.material.id,
             .resource_heap_texture_base_slot = gpu.textures_slot,
             .sampler_heap_base_slot = 0,

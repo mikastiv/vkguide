@@ -11,7 +11,7 @@ struct Vertex {
 
 struct Input {
 	[[immediate(0)]] push: input::PushConstants,
-	[[constant(0)]] scene_data: input::SceneData,
+	[[constant(0)]] scene_data: [array;2]input::SceneData,
 	[[storage(0)]] materials: [array;_]input::GltfMaterialData,
 	[[storage(1)]] vertices: [array;_]Vertex,
 }
@@ -25,12 +25,13 @@ struct Output {
 
 [[stage(.Vertex)]]
 fn main(input: Input) -> Output with (v: std::Vertex) {
+	let scene_data = input.scene_data[input.push.frame_index];
 	let vertex = input.vertices[v.index];
 	let position = vertex.position.xyz1;
 	let material_index = input.push.material_index;
 
 	return {
-		input.scene_data.view_proj * input.push.render_matrix * position,
+		scene_data.view_proj * input.push.render_matrix * position,
 		(input.push.render_matrix * vertex.normal.xyz0).xyz,
 		vertex.color.xyz * input.materials[material_index].color_factors.xyz,
 		vertex.uv,

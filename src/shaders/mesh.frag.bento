@@ -3,7 +3,7 @@ import input;
 
 struct Input {
 	[[immediate(0)]] push: input::PushConstants,
-	[[constant(0)]] scene_data: input::SceneData,
+	[[constant(0)]] scene_data: [array;2]input::SceneData,
 	[[constant(1), heap]] textures: [array;_][texture;2]f32,
 	[[constant(2), heap]] samplers: [array;_]sampler,
 	[[storage(0)]] materials: [array;_]input::GltfMaterialData,
@@ -18,7 +18,8 @@ struct Output {
 
 [[stage(.Fragment)]]
 fn main(input: Input) -> Output {
-	let sun_dir = std::normalize(input.scene_data.sunlight_direction.xyz);
+	let scene_data = input.scene_data[input.push.frame_index];
+	let sun_dir = std::normalize(scene_data.sunlight_direction.xyz);
 	let normal = std::normalize(input.normal);
 	let light_value = std::max(std::dot(normal, sun_dir), 0.1);
 
@@ -28,7 +29,7 @@ fn main(input: Input) -> Output {
 	let sampled: [sampled;2]f32 = { texture, filter };
 
 	let color = input.color * sampled.sample(input.uv).xyz;
-	let ambient = color * input.scene_data.ambient_color.xyz;
+	let ambient = color * scene_data.ambient_color.xyz;
 
-	return { (color * light_value * input.scene_data.sunlight_color.w + ambient).xyz1 };
+	return { (color * light_value * scene_data.sunlight_color.w + ambient).xyz1 };
 }
