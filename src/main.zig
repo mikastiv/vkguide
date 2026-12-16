@@ -240,13 +240,10 @@ pub fn main(init: std.process.Init) !void {
 
     const heap_properties = gfx.getDescriptorHeapProperties();
 
-    // draw_image, scene_data_buffer, material_data_buffer, textures
-    const resource_count = images.items.len + gpu.textures_slot;
-
-    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, @intCast(resource_count), &heap_properties);
+    const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, gpu.max_resources, &heap_properties);
     defer resource_heap.deinit(&gfx);
 
-    const sampler_heap: gpu.DescriptorHeap = try .initSampler(&gfx, @intCast(samplers.items.len), &heap_properties);
+    const sampler_heap: gpu.DescriptorHeap = try .initSampler(&gfx, gpu.max_samplers, &heap_properties);
     defer sampler_heap.deinit(&gfx);
 
     const compute_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
@@ -288,7 +285,7 @@ pub fn main(init: std.process.Init) !void {
         &gfx,
         &imm,
         gltf_metallic_roughness,
-        "assets/basicmesh.glb",
+        "assets/structure.glb",
         &samplers,
         &images,
         &materials,
@@ -703,6 +700,7 @@ fn loadGltf(
         indices.clearRetainingCapacity();
 
         for (mesh.primitives) |p| {
+            const base_index: u32 = @intCast(vertices.items.len);
             const start_index = indices.items.len;
             const count = gltf.accessors[p.indices.?].count;
 
@@ -713,10 +711,10 @@ fn loadGltf(
 
                 switch (accessor.componentType) {
                     inline .unsigned_int, .unsigned_short => |component_type| {
-                        const T = component_type.intType();
+                        const T = component_type.zigType();
                         var it = accessor.iterator(T, &gltf, binary);
                         while (it.next()) |index| {
-                            indices.appendAssumeCapacity(index);
+                            indices.appendAssumeCapacity(base_index + index);
                         }
                     },
                     else => unreachable,
@@ -768,11 +766,39 @@ fn loadGltf(
             const maybe_colors = p.attributes.map.get("COLOR_0");
             if (maybe_colors) |colors| {
                 const accessor = &gltf.accessors[colors];
+                switch (accessor.componentType) {
+                    inline .float, .unsigned_short, .unsigned_byte => |component_type| {
+                        const T = component_type.zigType();
+                        const divisor: f32 = switch (component_type) {
+                            .float => 1.0,
+                            .unsigned_short, .unsigned_byte => std.math.maxInt(T),
+                            inline else => unreachable,
+                        };
 
-                var it = accessor.iterator(Vec4, &gltf, binary);
-                var i: usize = 0;
-                while (it.next()) |color| : (i += 1) {
-                    slice[i].color = color;
+                        if (accessor.normalized) {
+                            assert(T == u16 or T == u8);
+                        }
+
+                        switch (accessor.type) {
+                            inline .VEC3, .VEC4 => |accessor_type| {
+                                const Color = [accessor_type.componentCount()]T;
+                                var it = accessor.iterator(Color, &gltf, binary);
+                                var i: usize = 0;
+                                var c: Vec4 = .{ 0, 0, 0, 1 };
+                                while (it.next()) |color| : (i += 1) {
+                                    c[0] = color[0];
+                                    c[1] = color[1];
+                                    c[2] = color[2];
+                                    // c[3] = color[3];
+                                    c = math.vec.div(c, divisor);
+
+                                    slice[i].color = c;
+                                }
+                            },
+                            else => unreachable,
+                        }
+                    },
+                    else => unreachable,
                 }
             }
 

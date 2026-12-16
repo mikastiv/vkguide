@@ -19,6 +19,9 @@ pub const scene_data_slot = 1;
 pub const materials_slot = 2;
 pub const textures_slot = 3;
 
+pub const max_resources = 64;
+pub const max_samplers = 16;
+
 pub const Vertex = extern struct {
     position: Vec3,
     normal: Vec3,
