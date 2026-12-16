@@ -982,7 +982,7 @@ fn beginFrame(
 ) !?u32 {
     const wait_value = render_loop_state.next_signal_value - frame_overlap;
 
-    const semaphore_info = vkinit.semaphoreWaitInfo(timeline_semaphore, wait_value);
+    const semaphore_info = vkinit.semaphoreWaitInfo(&timeline_semaphore, &wait_value);
     const wait_result = try gfx.device.waitSemaphores(&semaphore_info, std.math.maxInt(u64));
     assert(wait_result == .success);
 

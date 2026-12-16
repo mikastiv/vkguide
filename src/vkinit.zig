@@ -11,11 +11,11 @@ pub fn imageSubresourceRange(aspect_mask: vk.ImageAspectFlags) vk.ImageSubresour
     };
 }
 
-pub fn semaphoreWaitInfo(semaphore: vk.Semaphore, wait_value: u64) vk.SemaphoreWaitInfo {
+pub fn semaphoreWaitInfo(semaphore: *const vk.Semaphore, wait_value: *const u64) vk.SemaphoreWaitInfo {
     return .{
         .semaphore_count = 1,
-        .p_semaphores = @ptrCast(&semaphore),
-        .p_values = @ptrCast(&wait_value),
+        .p_semaphores = @ptrCast(semaphore),
+        .p_values = @ptrCast(wait_value),
     };
 }
 
