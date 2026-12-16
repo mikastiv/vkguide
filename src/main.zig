@@ -10,7 +10,6 @@ const gpu = @import("gpu.zig");
 const imgui = @import("imgui");
 const math = @import("math.zig");
 const mksv = @import("mksv");
-const resource = @import("resource.zig");
 const material = @import("material.zig");
 
 const Gfx = @import("Gfx.zig");
@@ -31,13 +30,15 @@ const Rgba = mksv.image.Rgba;
 const MeshAsset = gpu.MeshAsset;
 
 const DefaultData = struct {
-    white_image: resource.ImageHandle,
-    grey_image: resource.ImageHandle,
-    black_image: resource.ImageHandle,
-    checkerboard_image: resource.ImageHandle,
-    nearest_sampler: resource.SamplerHandle,
-    linear_sampler: resource.SamplerHandle,
+    white_image: u32,
+    grey_image: u32,
+    black_image: u32,
+    checkerboard_image: u32,
+    nearest_sampler: u32,
+    linear_sampler: u32,
 };
+
+var default_data: DefaultData = undefined;
 
 const RenderLoopState = struct {
     // frame number since beginning
@@ -49,38 +50,65 @@ const RenderLoopState = struct {
     stop_rendering: bool = false,
 };
 
+const LoadedGltf = struct {
+    top_nodes: []const u32,
+
+    fn draw(
+        self: *const LoadedGltf,
+        allocator: std.mem.Allocator,
+        nodes: []const Node,
+        materials: []const material.Instance,
+        top_matrix: Mat4,
+        ctx: *DrawContext,
+    ) !void {
+        for (self.top_nodes) |id| {
+            try nodes[id].draw(allocator, nodes, materials, top_matrix, ctx);
+        }
+    }
+};
+
 const Node = struct {
-    parent: u32,
-    children: std.ArrayList(u32),
+    name: ?[]const u8,
+    parent: ?u32,
+    children: []const u32,
     local_transform: Mat4,
     world_transform: Mat4,
-    mesh: *MeshAsset,
+    mesh: ?*MeshAsset,
 
-    fn updateTransform(self: *Node, nodes: []Node, parent_matrix: *const Mat4) void {
+    fn updateTransform(self: *Node, nodes: []Node, parent_matrix: Mat4) void {
         self.world_transform = math.mat.mul(parent_matrix, self.local_transform);
-        for (self.children.items) |id| {
+        for (self.children) |id| {
             const child = &nodes[id];
             child.updateTransform(nodes, self.world_transform);
         }
     }
 
-    fn draw(self: *const Node, allocator: std.mem.Allocator, nodes: []const Node, top_matrix: Mat4, ctx: *DrawContext) !void {
+    fn draw(
+        self: *const Node,
+        allocator: std.mem.Allocator,
+        nodes: []const Node,
+        materials: []const material.Instance,
+        top_matrix: Mat4,
+        ctx: *DrawContext,
+    ) !void {
         const node_matrix = math.mat.mul(top_matrix, self.world_transform);
-        for (self.mesh.surfaces) |*surface| {
-            const def: RenderObject = .{
-                .index_count = surface.count,
-                .first_index = surface.start_index,
-                .index_buffer = self.mesh.buffers.index_buffer.handle,
-                .material = &surface.material.data,
-                .transform = node_matrix,
-                .vertex_buffer_address = self.mesh.buffers.vertex_buffer.device_address,
-            };
-            try ctx.opaque_surfaces.append(allocator, def);
+        if (self.mesh) |mesh| {
+            for (mesh.surfaces) |*surface| {
+                const def: RenderObject = .{
+                    .index_count = surface.count,
+                    .first_index = surface.start_index,
+                    .index_buffer = mesh.buffers.index_buffer.handle,
+                    .material = materials[surface.material],
+                    .transform = node_matrix,
+                    .vertex_buffer_address = mesh.buffers.vertex_buffer.device_address,
+                };
+                try ctx.opaque_surfaces.append(allocator, def);
+            }
         }
 
-        for (self.children.items) |id| {
+        for (self.children) |id| {
             const child = &nodes[id];
-            try child.draw(allocator, nodes, top_matrix, ctx);
+            try child.draw(allocator, nodes, materials, top_matrix, ctx);
         }
     }
 };
@@ -89,7 +117,7 @@ const RenderObject = struct {
     index_count: u32,
     first_index: u32,
     index_buffer: vk.Buffer,
-    material: *const material.Instance,
+    material: material.Instance,
     transform: Mat4,
     vertex_buffer_address: vk.DeviceAddress,
 };
@@ -192,37 +220,34 @@ pub fn main(init: std.process.Init) !void {
     const imm: ImmediateContext = try .init(&gfx, gfx.graphics_queue_family_index);
     defer imm.deinit(&gfx);
 
-    var buffers: resource.BufferArray = .empty;
-    var images: resource.ImageArray = .empty;
-    var samplers: resource.SamplerArray = .empty;
+    const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
+    defer imgui_ctx.deinit();
+
+    var buffers: std.ArrayList(gpu.Buffer) = .empty;
+    var images: std.ArrayList(gpu.Image) = .empty;
+    var samplers: std.ArrayList(vk.SamplerCreateInfo) = .empty;
 
     const scene_data_buffer: gpu.Buffer = try .init(&gfx, @sizeOf(gpu.SceneData), 0, .{ .uniform_buffer = true, .shader_device_address = true }, .auto, true);
     try main_deletion_queue.push(.{ .gpu_buffer = scene_data_buffer });
-    const scene_data_handle = try buffers.append(static_allocator, scene_data_buffer, 0);
+    const scene_data_handle = try buffers.append(static_allocator, scene_data_buffer);
     _ = scene_data_handle;
 
     const material_size = @sizeOf(material.GltfMetallicRoughness.Constants) * material.max_count;
-    const materials: gpu.Buffer = try .init(&gfx, material_size, 0, .{ .storage_buffer = true, .shader_device_address = true }, .auto, true);
-    try main_deletion_queue.push(.{ .gpu_buffer = materials });
+    const materials_buffer: gpu.Buffer = try .init(&gfx, material_size, 0, .{ .storage_buffer = true, .shader_device_address = true }, .auto, true);
+    try main_deletion_queue.push(.{ .gpu_buffer = materials_buffer });
 
-    const default_data = try initDefaultData(static_allocator, &gfx, &imm, &images, &samplers, &main_deletion_queue);
+    default_data = try initDefaultData(static_allocator, &gfx, &imm, &images, &samplers, &main_deletion_queue);
 
     const heap_properties = gfx.getDescriptorHeapProperties();
 
     // draw_image, scene_data_buffer, material_data_buffer, textures
-    const resource_count = images.items.items.len + gpu.textures_slot;
+    const resource_count = images.items.len + gpu.textures_slot;
 
     const resource_heap: gpu.DescriptorHeap = try .initResource(&gfx, @intCast(resource_count), &heap_properties);
     defer resource_heap.deinit(&gfx);
 
-    const sampler_heap: gpu.DescriptorHeap = try .initSampler(&gfx, @intCast(samplers.items.items.len), &heap_properties);
+    const sampler_heap: gpu.DescriptorHeap = try .initSampler(&gfx, @intCast(samplers.items.len), &heap_properties);
     defer sampler_heap.deinit(&gfx);
-
-    try resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, gpu.draw_image_slot);
-    try resource_heap.writeBuffers(&gfx, &.{scene_data_buffer}, .uniform_buffer, gpu.scene_data_slot);
-    try resource_heap.writeBuffers(&gfx, &.{materials}, .storage_buffer, gpu.materials_slot);
-    try resource_heap.writeImages(&gfx, images.items.items, .sampled_image, gpu.textures_slot);
-    try sampler_heap.writeSamplers(&gfx, samplers.items.items, 0);
 
     const compute_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
         gpu.heapConstantOffsetMapping(1, 0, .{ .read_write_image_ext = true }, gpu.draw_image_slot * resource_heap.stride, resource_heap.stride),
@@ -249,51 +274,37 @@ pub fn main(init: std.process.Init) !void {
     const gltf_metallic_roughness: material.GltfMetallicRoughness = try .init(&gfx, draw_image.format, depth_image.format, &resource_heap);
     try main_deletion_queue.push(.{ .gltf_metallic_roughness = gltf_metallic_roughness });
 
-    const test_mesh = try loadGltfMeshes(scratch_allocator, static_allocator, io, &gfx, &imm, "assets/basicmesh.glb");
-    defer {
-        for (test_mesh.?) |asset| {
-            asset.buffers.vertex_buffer.deinit(&gfx);
-            asset.buffers.index_buffer.deinit(&gfx);
-        }
-    }
-
-    const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
-    defer imgui_ctx.deinit();
+    var meshes: std.ArrayList(MeshAsset) = .empty;
+    var materials: std.ArrayList(material.Instance) = .empty;
+    var material_resources: std.ArrayList(material.GltfMetallicRoughness.Constants) = .empty;
+    var loaded_nodes: std.ArrayList(Node) = .empty;
 
     var scene_data = std.mem.zeroes(gpu.SceneData);
-    const default_material_data: material.GltfMaterial = .{
-        .data = .{
-            .pass_type = .main_color,
-            .pipeline = gltf_metallic_roughness.opaque_pipeline,
-        },
-    };
 
-    var loaded_nodes: std.array_hash_map.String(Node) = .empty;
-    for (test_mesh.?) |*mesh| {
-        const node: Node = .{
-            .parent = 0,
-            .children = .empty,
-            .local_transform = math.mat.identity(Mat4),
-            .world_transform = math.mat.identity(Mat4),
-            .mesh = mesh,
-        };
+    const loaded_gltf = try loadGltf(
+        scratch_allocator,
+        static_allocator,
+        io,
+        &gfx,
+        &imm,
+        gltf_metallic_roughness,
+        "assets/basicmesh.glb",
+        &samplers,
+        &images,
+        &materials,
+        &material_resources,
+        &meshes,
+        &loaded_nodes,
+        &main_deletion_queue,
+    ) orelse return error.NoScene;
 
-        for (node.mesh.surfaces) |*surface| {
-            surface.material = &default_material_data;
-        }
+    try materials_buffer.mapCopyData(&gfx, std.mem.sliceAsBytes(material_resources.items), 0);
 
-        try loaded_nodes.put(static_allocator, mesh.name, node);
-    }
-
-    const scene_uniform_data: material.GltfMetallicRoughness.Constants = .{
-        .color_factors = .{ 1, 1, 1, 1 },
-        .metal_rough_factors = .{ 1, 0.5, 0, 0 },
-        .color_image_index = images.descriptorIndex(default_data.white_image).?,
-        .color_sampler_index = samplers.descriptorIndex(default_data.linear_sampler).?,
-        .metal_rough_image_index = images.descriptorIndex(default_data.white_image).?,
-        .metal_rough_sampler_index = samplers.descriptorIndex(default_data.linear_sampler).?,
-    };
-    try materials.mapCopyData(&gfx, std.mem.asBytes(&scene_uniform_data), 0);
+    try resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, gpu.draw_image_slot);
+    try resource_heap.writeBuffers(&gfx, &.{scene_data_buffer}, .uniform_buffer, gpu.scene_data_slot);
+    try resource_heap.writeBuffers(&gfx, &.{materials_buffer}, .storage_buffer, gpu.materials_slot);
+    try resource_heap.writeImages(&gfx, images.items, .sampled_image, gpu.textures_slot);
+    try sampler_heap.writeSamplers(&gfx, samplers.items, 0);
 
     var main_draw_ctx: DrawContext = .{ .opaque_surfaces = .empty };
     var main_camera: Camera = .{ .pitch = 0, .yaw = 0, .position = .{ 0, 0, 5 }, .velocity = @splat(0) };
@@ -352,17 +363,7 @@ pub fn main(init: std.process.Init) !void {
 
         main_draw_ctx.opaque_surfaces.clearRetainingCapacity();
 
-        const suzanne = loaded_nodes.get("Suzanne").?;
-        try suzanne.draw(static_allocator, loaded_nodes.values(), math.mat.identity(Mat4), &main_draw_ctx);
-
-        const cube = loaded_nodes.get("Cube").?;
-        var x: i32 = -3;
-        while (x < 3) : (x += 1) {
-            const scale = math.mat.scaling(.{ 0.2, 0.2, 0.2 });
-            const translation = math.mat.translation(.{ @floatFromInt(x), 1, 0 });
-            const model = math.mat.mul(translation, scale);
-            try cube.draw(static_allocator, loaded_nodes.values(), model, &main_draw_ctx);
-        }
+        try loaded_gltf.draw(static_allocator, loaded_nodes.items, materials.items, math.mat.identity(Mat4), &main_draw_ctx);
 
         const frame = &frames[render_loop_state.current_frame];
         const image_index = try beginFrame(
@@ -516,7 +517,7 @@ fn drawGeometry(
         const push: gpu.DrawPushConstants = .{
             .world_matrix = draw.transform,
             .vertex_buffer = draw.vertex_buffer_address,
-            .material_index = 0,
+            .material_index = draw.material.id,
             .resource_heap_texture_base_slot = gpu.textures_slot,
             .sampler_heap_base_slot = 0,
         };
@@ -567,14 +568,37 @@ fn drawImGui(cmd: CommandBuffer, image_view: vk.ImageView, extent: vk.Extent2D) 
     cmd.endRendering();
 }
 
-fn loadGltfMeshes(
+fn extractFilter(filter: Gltf.Sampler.Filter) vk.Filter {
+    return switch (filter) {
+        .nearest, .nearest_mipmap_nearest, .nearest_mipmap_linear => .nearest,
+        .linear, .linear_mipmap_linear, .linear_mipmap_nearest => .linear,
+    };
+}
+
+fn extractMipMapMode(filter: Gltf.Sampler.Filter) vk.SamplerMipmapMode {
+    return switch (filter) {
+        .linear_mipmap_linear, .nearest_mipmap_linear => .linear,
+        .linear_mipmap_nearest, .nearest_mipmap_nearest => .nearest,
+        else => .linear, // default
+    };
+}
+
+fn loadGltf(
     scratch_allocator: std.mem.Allocator,
-    gpa: std.mem.Allocator,
+    static_allocator: std.mem.Allocator,
     io: std.Io,
     gfx: *const Gfx,
     imm: *const ImmediateContext,
+    metallic_roughness: material.GltfMetallicRoughness,
     filepath: []const u8,
-) !?[]gpu.MeshAsset {
+    samplers: *std.ArrayList(vk.SamplerCreateInfo),
+    images: *std.ArrayList(gpu.Image),
+    materials: *std.ArrayList(material.Instance),
+    material_resources: *std.ArrayList(material.GltfMetallicRoughness.Constants),
+    meshes: *std.ArrayList(MeshAsset),
+    nodes: *std.ArrayList(Node),
+    deletion_queue: *DeletionQueue,
+) !?LoadedGltf {
     const data = std.Io.Dir.cwd().readFileAllocOptions(
         io,
         filepath,
@@ -598,12 +622,81 @@ fn loadGltfMeshes(
     else
         try Gltf.loadUri(scratch_allocator, io, parent_dir, gltf.buffers[0].uri.?);
 
-    var meshes: std.ArrayList(gpu.MeshAsset) = .empty;
+    // load samplers
+    const base_sampler_index = samplers.items.len;
+    try samplers.ensureTotalCapacity(static_allocator, samplers.items.len + gltf.samplers.len);
+    for (gltf.samplers) |sampler| {
+        const sampler_info: vk.SamplerCreateInfo = .{
+            .max_lod = vk.LOD_CLAMP_NONE,
+            .min_lod = 0,
+            .mag_filter = extractFilter(sampler.magFilter orelse .nearest),
+            .min_filter = extractFilter(sampler.minFilter orelse .nearest),
+            .mipmap_mode = extractMipMapMode(sampler.minFilter orelse .nearest),
+            .address_mode_u = .repeat,
+            .address_mode_v = .repeat,
+            .address_mode_w = .repeat,
+            .mip_lod_bias = 0,
+            .anisotropy_enable = .false,
+            .max_anisotropy = 0,
+            .compare_enable = .false,
+            .compare_op = .never,
+            .border_color = .float_transparent_black,
+            .unnormalized_coordinates = .false,
+        };
+        try samplers.append(static_allocator, sampler_info);
+    }
+
+    // load images
+    const base_images_index = images.items.len;
+    try images.ensureTotalCapacity(static_allocator, images.items.len + gltf.images.len);
+    for (gltf.images) |_| {
+        const img = images.items[default_data.white_image];
+        images.appendAssumeCapacity(img);
+    }
+
+    // load materials
+    const base_material_index = material_resources.items.len;
+    try materials.ensureTotalCapacity(static_allocator, materials.items.len + gltf.materials.len);
+    try material_resources.ensureTotalCapacity(static_allocator, materials.items.len + gltf.materials.len);
+    for (gltf.materials, 0..) |mat, i| {
+        const new_mat: material.Instance = .{
+            .id = @intCast(base_material_index + i),
+            .pass_type = if (mat.alphaMode == .BLEND) .transparent else .main_color,
+            .pipeline = if (mat.alphaMode == .BLEND) metallic_roughness.transparent_pipeline else metallic_roughness.opaque_pipeline,
+        };
+        materials.appendAssumeCapacity(new_mat);
+
+        var mat_resources: material.GltfMetallicRoughness.Constants = .{
+            .color_factors = @splat(1),
+            .metal_rough_factors = @splat(1),
+            .color_image_index = default_data.white_image,
+            .color_sampler_index = default_data.linear_sampler,
+            .metal_rough_image_index = default_data.white_image,
+            .metal_rough_sampler_index = default_data.linear_sampler,
+            .extra = @splat(@splat(0)),
+        };
+        if (mat.pbrMetallicRoughness) |pbr| {
+            mat_resources.color_factors = pbr.baseColorFactor;
+            mat_resources.metal_rough_factors[0] = pbr.metallicFactor;
+            mat_resources.metal_rough_factors[1] = pbr.roughnessFactor;
+            if (pbr.baseColorTexture) |tex_info| {
+                const texture = gltf.textures[tex_info.index];
+                const img = texture.source.?;
+                const sampler = texture.sampler.?;
+                mat_resources.color_image_index = @intCast(base_images_index + img);
+                mat_resources.color_sampler_index = @intCast(base_sampler_index + sampler);
+            }
+        }
+        material_resources.appendAssumeCapacity(mat_resources);
+    }
+
+    // load meshes
     var indices: std.ArrayList(u32) = .empty;
     var vertices: std.ArrayList(gpu.Vertex) = .empty;
 
+    try meshes.ensureTotalCapacity(static_allocator, meshes.items.len + gltf.meshes.len);
     for (gltf.meshes) |mesh| {
-        const name = try gpa.dupe(u8, mesh.name orelse "");
+        const name = mesh.name orelse "unknown";
         var surfaces: std.ArrayList(gpu.GeometrySurface) = .empty;
 
         vertices.clearRetainingCapacity();
@@ -620,15 +713,10 @@ fn loadGltfMeshes(
 
                 switch (accessor.componentType) {
                     inline .unsigned_int, .unsigned_short => |component_type| {
-                        const T = switch (component_type) {
-                            .unsigned_int => u32,
-                            .unsigned_short => u16,
-                            else => unreachable,
-                        };
-
+                        const T = component_type.intType();
                         var it = accessor.iterator(T, &gltf, binary);
                         while (it.next()) |index| {
-                            try indices.append(scratch_allocator, index);
+                            indices.appendAssumeCapacity(index);
                         }
                     },
                     else => unreachable,
@@ -688,30 +776,76 @@ fn loadGltfMeshes(
                 }
             }
 
-            try surfaces.append(gpa, .{
+            const mat_index = if (p.material) |idx| base_material_index + idx else base_material_index;
+
+            try surfaces.append(static_allocator, .{
                 .start_index = @intCast(start_index),
                 .count = @intCast(count),
-                .material = undefined,
+                .material = @intCast(mat_index),
             });
         }
 
-        const override_colors = true;
-        if (override_colors) {
-            for (vertices.items) |*vertex| {
-                vertex.color = math.vec3.toVec4(vertex.normal, 1);
-            }
-        }
-
         const mesh_buffers = try gpu.uploadMesh(gfx, imm, vertices.items, indices.items);
+        try deletion_queue.push(.{ .gpu_buffer = mesh_buffers.index_buffer });
+        try deletion_queue.push(.{ .gpu_buffer = mesh_buffers.vertex_buffer });
 
-        try meshes.append(gpa, .{
+        meshes.appendAssumeCapacity(.{
             .name = name,
-            .surfaces = try surfaces.toOwnedSlice(gpa),
+            .surfaces = try surfaces.toOwnedSlice(static_allocator),
             .buffers = mesh_buffers,
         });
     }
 
-    return try meshes.toOwnedSlice(gpa);
+    // load nodes
+    const base_node_index = nodes.items.len;
+    try nodes.ensureTotalCapacity(static_allocator, nodes.items.len + gltf.nodes.len);
+    for (gltf.nodes) |node| {
+        var mesh: ?*MeshAsset = null;
+        if (node.mesh) |idx| {
+            mesh = &meshes.items[idx];
+        }
+
+        var local_transform = math.mat.identity(Mat4);
+        if (node.matrix) |matrix| {
+            @memcpy(std.mem.asBytes(&local_transform), std.mem.asBytes(&matrix));
+        } else {
+            const t = math.mat.translation(node.translation);
+            const r = math.quat.toMat(node.rotation);
+            const s = math.mat.scaling(node.scale);
+            local_transform = math.mat.mul(t, math.mat.mul(r, s));
+        }
+
+        const name = if (node.name) |name| try static_allocator.dupe(u8, name) else node.name;
+        const n: Node = .{
+            .name = name,
+            .parent = null,
+            .children = &.{},
+            .local_transform = local_transform,
+            .world_transform = math.mat.identity(Mat4),
+            .mesh = mesh,
+        };
+        nodes.appendAssumeCapacity(n);
+    }
+
+    for (gltf.nodes, 0..) |node, i| {
+        const scene_node = &nodes.items[base_node_index + i];
+        scene_node.children = try static_allocator.dupe(u32, node.children);
+
+        for (scene_node.children) |child| {
+            const child_node = &nodes.items[child];
+            child_node.parent = @intCast(base_node_index + i);
+        }
+    }
+
+    var top_nodes: std.ArrayList(u32) = .empty;
+    for (nodes.items, 0..) |*node, id| {
+        if (node.parent == null) {
+            try top_nodes.append(static_allocator, @intCast(id));
+            node.updateTransform(nodes.items, math.mat.identity(Mat4));
+        }
+    }
+
+    return .{ .top_nodes = try top_nodes.toOwnedSlice(static_allocator) };
 }
 
 fn beginFrame(
@@ -785,8 +919,8 @@ fn initDefaultData(
     allocator: std.mem.Allocator,
     gfx: *const Gfx,
     imm: *const ImmediateContext,
-    textures: *resource.ImageArray,
-    samplers: *resource.SamplerArray,
+    images: *std.ArrayList(gpu.Image),
+    samplers: *std.ArrayList(vk.SamplerCreateInfo),
     deletion_queue: *DeletionQueue,
 ) !DefaultData {
     const checkerboard_size = 16;
@@ -801,7 +935,8 @@ fn initDefaultData(
         std.mem.asBytes(&checkerboard),
     );
     try deletion_queue.push(.{ .gpu_image = checkerboard_image });
-    const checkerboard_image_handle = try textures.append(allocator, checkerboard_image, 0);
+    const checkerboard_image_handle: u32 = @intCast(images.items.len);
+    try images.append(allocator, checkerboard_image);
 
     const white_image: gpu.Image = try .initWithData(
         gfx,
@@ -813,7 +948,8 @@ fn initDefaultData(
         std.mem.asBytes(&Rgba.white),
     );
     try deletion_queue.push(.{ .gpu_image = white_image });
-    const white_image_handle = try textures.append(allocator, white_image, 1);
+    const white_image_handle: u32 = @intCast(images.items.len);
+    try images.append(allocator, white_image);
 
     const grey_image: gpu.Image = try .initWithData(
         gfx,
@@ -825,7 +961,8 @@ fn initDefaultData(
         std.mem.asBytes(&Rgba.grey),
     );
     try deletion_queue.push(.{ .gpu_image = grey_image });
-    const grey_image_handle = try textures.append(allocator, grey_image, 2);
+    const grey_image_handle: u32 = @intCast(images.items.len);
+    try images.append(allocator, grey_image);
 
     const black_image: gpu.Image = try .initWithData(
         gfx,
@@ -837,13 +974,16 @@ fn initDefaultData(
         std.mem.asBytes(&Rgba.black),
     );
     try deletion_queue.push(.{ .gpu_image = black_image });
-    const black_image_handle = try textures.append(allocator, black_image, 3);
+    const black_image_handle: u32 = @intCast(images.items.len);
+    try images.append(allocator, black_image);
 
     const nearest_sampler = vkinit.samplerCreateInfo(.nearest);
-    const nearest_sampler_handle = try samplers.append(allocator, nearest_sampler, 0);
+    const nearest_sampler_handle: u32 = @intCast(samplers.items.len);
+    try samplers.append(allocator, nearest_sampler);
 
     const linear_sampler = vkinit.samplerCreateInfo(.linear);
-    const linear_sampler_handle = try samplers.append(allocator, linear_sampler, 1);
+    const linear_sampler_handle: u32 = @intCast(samplers.items.len);
+    try samplers.append(allocator, linear_sampler);
 
     return .{
         .white_image = white_image_handle,

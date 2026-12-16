@@ -27,4 +27,5 @@ export struct GltfMaterialData {
     color_sampler_index: u32,
     metal_rough_image_index: u32,
     metal_rough_sampler_index: u32,
+	extra: [array;13]f32x4,
 }

@@ -59,7 +59,7 @@ pub const MeshBuffers = struct {
 pub const GeometrySurface = struct {
     start_index: u32,
     count: u32,
-    material: *const material.GltfMaterial,
+    material: u32,
 };
 
 pub const MeshAsset = struct {

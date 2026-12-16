@@ -2,7 +2,6 @@ const std = @import("std");
 const vk = @import("vulkan");
 const math = @import("math.zig");
 const gpu = @import("gpu.zig");
-const resource = @import("resource.zig");
 
 const Gfx = @import("Gfx.zig");
 
@@ -15,6 +14,7 @@ pub const Pass = enum(u8) {
 };
 
 pub const Instance = struct {
+    id: u32,
     pipeline: vk.Pipeline,
     pass_type: Pass,
 };
