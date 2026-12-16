@@ -266,12 +266,13 @@ pub fn main(init: std.process.Init) !void {
     try background_effects.append(static_allocator, .{ .name = "sky", .pipeline = sky_pipeline, .data = compute_data });
 
     const gltf_metallic_roughness: material.GltfMetallicRoughness = try .init(&gfx, draw_image.format, depth_image.format, &resource_heap);
-    try main_deletion_queue.push(.{ .gltf_metallic_roughness = gltf_metallic_roughness });
+    defer gltf_metallic_roughness.deinit(&gfx);
 
     var meshes: std.ArrayList(MeshAsset) = .empty;
     var materials: std.ArrayList(material.Instance) = .empty;
     var material_resources: std.ArrayList(material.GltfMetallicRoughness.Constants) = .empty;
-    var loaded_nodes: std.ArrayList(Node) = .empty;
+    var nodes: std.ArrayList(Node) = .empty;
+    var scenes: std.StringHashMap(LoadedGltf) = .init(static_allocator);
 
     var scene_data = std.mem.zeroes(gpu.SceneData);
 
@@ -288,9 +289,11 @@ pub fn main(init: std.process.Init) !void {
         &materials,
         &material_resources,
         &meshes,
-        &loaded_nodes,
+        &nodes,
         &main_deletion_queue,
     ) orelse return error.NoScene;
+
+    try scenes.put("structure", loaded_gltf);
 
     try materials_buffer.mapCopyData(&gfx, std.mem.sliceAsBytes(material_resources.items), 0);
 
@@ -370,7 +373,9 @@ pub fn main(init: std.process.Init) !void {
         main_draw_ctx.opaque_surfaces.clearRetainingCapacity();
         main_draw_ctx.frame_index = render_loop_state.current_frame;
 
-        try loaded_gltf.draw(static_allocator, loaded_nodes.items, materials.items, math.mat.identity(Mat4), &main_draw_ctx);
+        if (scenes.get("structure")) |scene| {
+            try scene.draw(static_allocator, nodes.items, materials.items, math.mat.identity(Mat4), &main_draw_ctx);
+        }
 
         const frame = &frames[render_loop_state.current_frame];
         const image_index = try beginFrame(
@@ -438,7 +443,7 @@ pub fn main(init: std.process.Init) !void {
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, depth_image.handle, .undefined, .general, .{ .depth = true });
 
-        drawGeometry(cmd, draw_image.view, depth_image.view, draw_extent, &main_draw_ctx);
+        drawGeometry(cmd, draw_image.view, depth_image.view, draw_extent, &gltf_metallic_roughness.shaders, &main_draw_ctx);
 
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, swapchain_image, .undefined, .general, .{ .color = true });
@@ -492,6 +497,7 @@ fn drawGeometry(
     image_view: vk.ImageView,
     depth_view: vk.ImageView,
     extent: vk.Extent2D,
+    shaders: []const vk.ShaderEXT,
     draw_ctx: *const DrawContext,
 ) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
@@ -500,24 +506,111 @@ fn drawGeometry(
     const render_info = vkinit.renderingInfo(extent, &color_attachment, &depth_attachment);
     cmd.beginRendering(&render_info);
 
-    const viewport: vk.Viewport = .{
-        .x = 0,
-        .y = @floatFromInt(extent.height),
-        .width = @floatFromInt(extent.width),
-        .height = -@as(f32, @floatFromInt(extent.height)),
-        .min_depth = 0,
-        .max_depth = 1,
-    };
-    cmd.setViewport(0, @ptrCast(&viewport));
-
+    const viewport = vkinit.viewport(extent);
     const scissor: vk.Rect2D = .{
         .offset = .{ .x = 0, .y = 0 },
         .extent = extent,
     };
-    cmd.setScissor(0, @ptrCast(&scissor));
+
+    cmd.setViewportWithCount(@ptrCast(&viewport));
+    cmd.setScissorWithCount(@ptrCast(&scissor));
+    cmd.setDepthTestEnable(.true);
+    cmd.setRasterizerDiscardEnable(.false);
+    cmd.setRasterizationSamplesEXT(.{ .@"1" = true });
+    cmd.setAlphaToCoverageEnableEXT(.false);
+    cmd.setDepthBiasEnable(.false);
+    cmd.setStencilTestEnable(.false);
+    cmd.setPrimitiveRestartEnable(.false);
+    cmd.setVertexInputEXT(null, null);
+
+    const color_component_flags: vk.ColorComponentFlags = .{ .r = true, .g = true, .b = true, .a = true };
+    cmd.setColorWriteMaskEXT(0, @ptrCast(&color_component_flags));
+
+    const sample_mask: u32 = 0xff;
+    cmd.setSampleMaskEXT(.{ .@"1" = true }, @ptrCast(&sample_mask));
+
+    var cull_mode: vk.CullModeFlags = .{ .back = true };
+    cmd.setCullMode(cull_mode);
+
+    var front_face: vk.FrontFace = .counter_clockwise;
+    cmd.setFrontFace(front_face);
+
+    var depth_write_enable: vk.Bool32 = .true;
+    cmd.setDepthWriteEnable(depth_write_enable);
+
+    var depth_compare_op: vk.CompareOp = .greater_or_equal;
+    cmd.setDepthCompareOp(depth_compare_op);
+
+    var topology: vk.PrimitiveTopology = .triangle_list;
+    cmd.setPrimitiveTopology(topology);
+
+    var mode: vk.PolygonMode = .fill;
+    cmd.setPolygonModeEXT(mode);
+
+    var blend_enable: vk.Bool32 = .false;
+    cmd.setColorBlendEnableEXT(0, @ptrCast(&blend_enable));
+
+    const stages: [2]vk.ShaderStageFlags = .{ .{ .vertex = true }, .{ .fragment = true } };
+    assert(shaders.len == 2);
+    cmd.bindShadersEXT(&stages, shaders);
+
+    var blend_mode: gpu.BlendMode = .additive;
+    var blend_equation: vk.ColorBlendEquationEXT = .{
+        .src_color_blend_factor = .src_alpha,
+        .dst_color_blend_factor = .one,
+        .color_blend_op = .add,
+        .src_alpha_blend_factor = .one,
+        .dst_alpha_blend_factor = .one_minus_src_alpha,
+        .alpha_blend_op = .add,
+    };
+    cmd.setColorBlendEquationEXT(0, @ptrCast(&blend_equation));
 
     for (draw_ctx.opaque_surfaces.items) |*draw| {
-        cmd.bindPipeline(.graphics, draw.material.pipeline);
+        const pipeline = &draw.material.pipeline;
+
+        if (pipeline.cull_mode.toInt() != cull_mode.toInt()) {
+            cull_mode = pipeline.cull_mode;
+            cmd.setCullMode(cull_mode);
+        }
+
+        if (pipeline.front_face != front_face) {
+            front_face = pipeline.front_face;
+            cmd.setFrontFace(front_face);
+        }
+
+        if (pipeline.depth_write_enable != depth_write_enable) {
+            depth_write_enable = pipeline.depth_write_enable;
+            cmd.setDepthWriteEnable(depth_write_enable);
+        }
+
+        if (pipeline.depth_compare_op != depth_compare_op) {
+            depth_compare_op = pipeline.depth_compare_op;
+            cmd.setDepthCompareOp(depth_compare_op);
+        }
+
+        if (pipeline.topology != topology) {
+            topology = pipeline.topology;
+            cmd.setPrimitiveTopology(topology);
+        }
+
+        if (pipeline.mode != mode) {
+            mode = pipeline.mode;
+            cmd.setPolygonModeEXT(mode);
+        }
+
+        if (pipeline.blend_enable != blend_enable) {
+            blend_enable = pipeline.blend_enable;
+            cmd.setColorBlendEnableEXT(0, @ptrCast(&blend_enable));
+        }
+
+        if (pipeline.blend_mode != blend_mode) {
+            blend_mode = pipeline.blend_mode;
+            blend_equation.dst_color_blend_factor = switch (blend_mode) {
+                .additive => .one,
+                .alpha_blend => .one_minus_src_alpha,
+            };
+            cmd.setColorBlendEquationEXT(0, @ptrCast(&blend_equation));
+        }
 
         cmd.bindIndexBuffer(draw.index_buffer, 0, .uint32);
 

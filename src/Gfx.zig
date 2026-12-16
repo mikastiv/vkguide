@@ -63,9 +63,10 @@ pub fn init(allocator: std.mem.Allocator, window: *const Window, debug_mode: boo
         .minimum_api_version = vk.API_VERSION_1_3,
         .required_extensions = &.{
             vk.device_extensions.khr_swapchain.name,
-            vk.device_extensions.ext_descriptor_heap.name,
             vk.device_extensions.khr_shader_untyped_pointers.name,
             vk.device_extensions.khr_unified_image_layouts.name,
+            vk.device_extensions.ext_descriptor_heap.name,
+            vk.device_extensions.ext_shader_object.name,
         },
         .required_features = .{
             .shader_int_64 = .true,
@@ -95,8 +96,12 @@ pub fn init(allocator: std.mem.Allocator, window: *const Window, debug_mode: boo
         .p_next = &heap,
         .unified_image_layouts = .true,
     };
+    var shader_object: vk.PhysicalDeviceShaderObjectFeaturesEXT = .{
+        .p_next = &unified_layouts,
+        .shader_object = .true,
+    };
 
-    const device = try vkk.device.create(allocator, instance, &physical_device, &unified_layouts, null);
+    const device = try vkk.device.create(allocator, instance, &physical_device, &shader_object, null);
     errdefer {
         device.destroyDevice(null);
         allocator.destroy(device.wrapper);

@@ -159,3 +159,14 @@ pub fn samplerCreateInfo(filter: vk.Filter) vk.SamplerCreateInfo {
         .unnormalized_coordinates = .false,
     };
 }
+
+pub fn viewport(extent: vk.Extent2D) vk.Viewport {
+    return .{
+        .x = 0,
+        .y = @floatFromInt(extent.height),
+        .width = @floatFromInt(extent.width),
+        .height = -@as(f32, @floatFromInt(extent.height)),
+        .min_depth = 0,
+        .max_depth = 1,
+    };
+}

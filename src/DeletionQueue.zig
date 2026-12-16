@@ -1,7 +1,6 @@
 const std = @import("std");
 const vk = @import("vulkan");
 const gpu = @import("gpu.zig");
-const material = @import("material.zig");
 
 const DeletionQueue = @This();
 const Gfx = @import("Gfx.zig");
@@ -16,7 +15,6 @@ pub const Entry = union(enum) {
     gpu_buffer: gpu.Buffer,
     gpu_image: gpu.Image,
     sampler: vk.Sampler,
-    gltf_metallic_roughness: material.GltfMetallicRoughness,
 };
 
 gpa: std.mem.Allocator,
@@ -47,7 +45,6 @@ pub fn flush(self: *DeletionQueue, gfx: *const Gfx) void {
             .gpu_buffer => |buffer| buffer.deinit(gfx),
             .gpu_image => |image| image.deinit(gfx),
             .sampler => |sampler| gfx.device.destroySampler(sampler, null),
-            .gltf_metallic_roughness => |mat| mat.deinit(gfx),
         }
     }
 

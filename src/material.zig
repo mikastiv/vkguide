@@ -2,6 +2,7 @@ const std = @import("std");
 const vk = @import("vulkan");
 const math = @import("math.zig");
 const gpu = @import("gpu.zig");
+const assert = std.debug.assert;
 
 const Gfx = @import("Gfx.zig");
 
@@ -15,7 +16,7 @@ pub const Pass = enum(u8) {
 
 pub const Instance = struct {
     id: u32,
-    pipeline: vk.Pipeline,
+    pipeline: gpu.PipelineSettings,
     pass_type: Pass,
 };
 
@@ -24,8 +25,9 @@ pub const GltfMaterial = struct {
 };
 
 pub const GltfMetallicRoughness = struct {
-    opaque_pipeline: vk.Pipeline,
-    transparent_pipeline: vk.Pipeline,
+    shaders: [2]vk.ShaderEXT,
+    opaque_pipeline: gpu.PipelineSettings,
+    transparent_pipeline: gpu.PipelineSettings,
 
     pub const Constants = extern struct {
         color_factors: math.Vec4,
@@ -55,9 +57,44 @@ pub const GltfMetallicRoughness = struct {
             gpu.heapConstantOffsetMapping(0, 3, .{ .read_write_storage_buffer_ext = true }, resource_heap.stride * gpu.materials_slot, resource_heap.stride),
         };
 
-        var pipeline_settings: gpu.PipelineCreateSettings = .{
-            .vertex_shader = @alignCast(@embedFile("shader.mesh.vert")),
-            .fragment_shader = @alignCast(@embedFile("shader.mesh.frag")),
+        const vertex_mapping_info: vk.ShaderDescriptorSetAndBindingMappingInfoEXT = .{
+            .mapping_count = @intCast(vertex_mappings.len),
+            .p_mappings = vertex_mappings.ptr,
+        };
+        const fragment_mapping_info: vk.ShaderDescriptorSetAndBindingMappingInfoEXT = .{
+            .mapping_count = @intCast(fragment_mappings.len),
+            .p_mappings = fragment_mappings.ptr,
+        };
+
+        const vertex_code align(4) = @embedFile("shader.mesh.vert").*;
+        const fragment_code align(4) = @embedFile("shader.mesh.frag").*;
+        const shader_create_infos: [2]vk.ShaderCreateInfoEXT = .{
+            .{
+                .p_next = &vertex_mapping_info,
+                .flags = .{ .link_stage_ext = true, .descriptor_heap_ext = true },
+                .stage = .{ .vertex = true },
+                .next_stage = .{ .fragment = true },
+                .code_type = .spirv_ext,
+                .code_size = vertex_code.len,
+                .p_code = &vertex_code,
+                .p_name = "main",
+            },
+            .{
+                .p_next = &fragment_mapping_info,
+                .flags = .{ .link_stage_ext = true, .descriptor_heap_ext = true },
+                .stage = .{ .fragment = true },
+                .next_stage = .{},
+                .code_type = .spirv_ext,
+                .code_size = fragment_code.len,
+                .p_code = &fragment_code,
+                .p_name = "main",
+            },
+        };
+        var shaders: [2]vk.ShaderEXT = undefined;
+        const result = try gfx.device.createShadersEXT(&shader_create_infos, null, &shaders);
+        assert(result == .success);
+
+        var pipeline_settings: gpu.PipelineSettings = .{
             .topology = .triangle_list,
             .mode = .fill,
             .cull_mode = .{ .back = true },
@@ -72,24 +109,24 @@ pub const GltfMetallicRoughness = struct {
             .fragment_mappings = fragment_mappings,
         };
 
-        const opaque_pipeline = try gpu.createGraphicsPipeline(gfx, pipeline_settings);
-        errdefer gfx.device.destroyPipeline(opaque_pipeline, null);
+        const opaque_pipeline = pipeline_settings;
 
         pipeline_settings.blend_enable = .true;
         pipeline_settings.blend_mode = .additive;
         pipeline_settings.depth_write_enable = .false;
 
-        const transparent_pipeline = try gpu.createGraphicsPipeline(gfx, pipeline_settings);
-        errdefer gfx.device.destroyPipeline(transparent_pipeline, null);
+        const transparent_pipeline = pipeline_settings;
 
         return .{
+            .shaders = shaders,
             .opaque_pipeline = opaque_pipeline,
             .transparent_pipeline = transparent_pipeline,
         };
     }
 
     pub fn deinit(self: *const GltfMetallicRoughness, gfx: *const Gfx) void {
-        gfx.device.destroyPipeline(self.opaque_pipeline, null);
-        gfx.device.destroyPipeline(self.transparent_pipeline, null);
+        for (self.shaders) |shader| {
+            gfx.device.destroyShaderEXT(shader, null);
+        }
     }
 };

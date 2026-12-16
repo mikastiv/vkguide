@@ -667,9 +667,9 @@ pub fn createComputePipeline(
     return pipeline;
 }
 
-pub const PipelineCreateSettings = struct {
-    vertex_shader: []align(4) const u8,
-    fragment_shader: []align(4) const u8,
+pub const BlendMode = enum { additive, alpha_blend };
+
+pub const PipelineSettings = struct {
     topology: vk.PrimitiveTopology,
     mode: vk.PolygonMode,
     cull_mode: vk.CullModeFlags,
@@ -679,12 +679,12 @@ pub const PipelineCreateSettings = struct {
     depth_write_enable: vk.Bool32,
     depth_compare_op: vk.CompareOp,
     blend_enable: vk.Bool32,
-    blend_mode: enum { additive, alpha_blend },
+    blend_mode: BlendMode,
     vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT,
     fragment_mappings: []const vk.DescriptorSetAndBindingMappingEXT,
 };
 
-pub fn createGraphicsPipeline(gfx: *const Gfx, settings: PipelineCreateSettings) !vk.Pipeline {
+pub fn createGraphicsPipeline(gfx: *const Gfx, settings: PipelineSettings) !vk.Pipeline {
     const vertex_shader = try createShaderModule(gfx, settings.vertex_shader);
     defer gfx.device.destroyShaderModule(vertex_shader, null);
 
