@@ -611,13 +611,18 @@ fn drawGeometry(
     };
     cmd.setColorBlendEquationEXT(0, @ptrCast(&blend_equation));
 
-    // FIXME: can be different for transparent surfaces
-    cmd.bindShadersEXT(&.{ .{ .vertex = true }, .{ .fragment = true } }, &mat.opaque_pipeline.shaders);
+    var shaders = mat.opaque_pipeline.shaders;
+    cmd.bindShadersEXT(&.{ .{ .vertex = true }, .{ .fragment = true } }, &shaders);
 
     const surface_groups: []const []const RenderObject = &.{ draw_ctx.opaque_surfaces.items, draw_ctx.transparent_surfaces.items };
     for (surface_groups) |surfaces| {
         for (surfaces) |*draw| {
             const pipeline = &draw.material.pipeline;
+
+            if (pipeline.shaders[0] != shaders[0] or pipeline.shaders[1] != shaders[1]) {
+                shaders = pipeline.shaders;
+                cmd.bindShadersEXT(&.{ .{ .vertex = true }, .{ .fragment = true } }, &shaders);
+            }
 
             if (pipeline.cull_mode.toInt() != cull_mode.toInt()) {
                 cull_mode = pipeline.cull_mode;
