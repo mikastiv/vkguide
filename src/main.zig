@@ -131,10 +131,10 @@ const debug_mode = builtin.mode == .debug;
 const frame_overlap = 2;
 
 pub fn main(init: std.process.Init) !void {
-    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    var arena: mksv.vmem.FixedArenaAllocator = try .init(256 * mksv.MiB);
     const static_allocator = arena.allocator();
 
-    var scratch_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    var scratch_arena: mksv.vmem.FixedArenaAllocator = try .init(256 * mksv.MiB);
     const scratch_allocator = scratch_arena.allocator();
 
     var frame_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
@@ -300,7 +300,7 @@ pub fn main(init: std.process.Init) !void {
     try resource_heap.writeImages(&gfx, @ptrCast(&draw_image), .storage_image, gpu.draw_image_slot); // 0
     try resource_heap.writeBuffers(&gfx, @ptrCast(&scene_data_buffer), .uniform_buffer, gpu.scene_data_slot); // 1
     try resource_heap.writeBuffers(&gfx, &.{materials_buffer}, .storage_buffer, gpu.materials_slot); // 2
-    try resource_heap.writeImages(&gfx, images.items, .sampled_image, gpu.textures_slot);
+    try resource_heap.writeImages(&gfx, images.items, .sampled_image, gpu.textures_slot); // 3+
     try sampler_heap.writeSamplers(&gfx, samplers.items, 0);
 
     var frames: [frame_overlap]FrameData = .{
@@ -313,7 +313,8 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    _ = scratch_arena.reset(.retain_capacity);
+    scratch_arena.reset(0);
+    // try scratch_arena.releaseMemory(0);
 
     var main_draw_ctx: DrawContext = .{ .opaque_surfaces = .empty, .frame_index = 0 };
     var main_camera: Camera = .{ .pitch = 0, .yaw = 0, .position = .{ 0, 0, 5 }, .velocity = @splat(0) };
@@ -871,9 +872,9 @@ fn loadGltf(
                 switch (accessor.componentType) {
                     inline .float, .unsigned_short, .unsigned_byte => |component_type| {
                         const T = component_type.zigType();
-                        const divisor: f32 = switch (component_type) {
-                            .float => 1.0,
-                            .unsigned_short, .unsigned_byte => std.math.maxInt(T),
+                        const divisor: f32 = switch (T) {
+                            f32 => 1.0,
+                            u16, u8 => std.math.maxInt(T),
                             inline else => unreachable,
                         };
 
@@ -884,12 +885,13 @@ fn loadGltf(
                         switch (accessor.type) {
                             inline .VEC3, .VEC4 => |accessor_type| {
                                 const Color = [accessor_type.componentCount()]T;
-                                const color_size = @sizeOf(Color);
                                 var it = accessor.iterator(Color, &gltf, binary);
                                 var i: usize = 0;
                                 var c: Vec4 = .{ 0, 0, 0, 1 };
                                 while (it.next()) |color| : (i += 1) {
-                                    @memcpy(std.mem.asBytes(&c)[0..color_size], std.mem.asBytes(&color));
+                                    for (0..accessor_type.componentCount()) |j| {
+                                        c[j] = color[j];
+                                    }
                                     c = math.vec.div(c, divisor);
                                     slice[i].color = c;
                                 }
