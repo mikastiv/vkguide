@@ -15,6 +15,7 @@ pub const Entry = union(enum) {
     gpu_buffer: gpu.Buffer,
     gpu_image: gpu.Image,
     sampler: vk.Sampler,
+    shader: vk.ShaderEXT,
 };
 
 gpa: std.mem.Allocator,
@@ -45,6 +46,7 @@ pub fn flush(self: *DeletionQueue, gfx: *const Gfx) void {
             .gpu_buffer => |buffer| buffer.deinit(gfx),
             .gpu_image => |image| image.deinit(gfx),
             .sampler => |sampler| gfx.device.destroySampler(sampler, null),
+            .shader => |shader| gfx.device.destroyShaderEXT(shader, null),
         }
     }
 

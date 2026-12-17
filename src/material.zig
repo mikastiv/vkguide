@@ -4,7 +4,11 @@ const math = @import("math.zig");
 const gpu = @import("gpu.zig");
 const assert = std.debug.assert;
 
+const shader_mesh_vert align(4) = @embedFile("shader.mesh.vert").*;
+const shader_mesh_frag align(4) = @embedFile("shader.mesh.frag").*;
+
 const Gfx = @import("Gfx.zig");
+const DeletionQueue = @import("DeletionQueue.zig");
 
 pub const max_count = 256;
 
@@ -16,7 +20,7 @@ pub const Pass = enum(u8) {
 
 pub const Instance = struct {
     id: u32,
-    pipeline: gpu.PipelineSettings,
+    pipeline: gpu.GraphicsPipeline,
 };
 
 pub const GltfMaterial = struct {
@@ -24,9 +28,8 @@ pub const GltfMaterial = struct {
 };
 
 pub const GltfMetallicRoughness = struct {
-    shaders: [2]vk.ShaderEXT,
-    opaque_pipeline: gpu.PipelineSettings,
-    transparent_pipeline: gpu.PipelineSettings,
+    opaque_pipeline: gpu.GraphicsPipeline,
+    transparent_pipeline: gpu.GraphicsPipeline,
 
     pub const Constants = extern struct {
         color_factors: math.Vec4,
@@ -43,6 +46,7 @@ pub const GltfMetallicRoughness = struct {
         format: vk.Format,
         depth_format: vk.Format,
         resource_heap: *const gpu.DescriptorHeap,
+        deletion_queue: *DeletionQueue,
     ) !GltfMetallicRoughness {
         const vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT = &.{
             gpu.heapConstantOffsetMapping(0, 0, .{ .uniform_buffer_ext = true }, resource_heap.stride * gpu.scene_data_slot, resource_heap.stride),
@@ -56,44 +60,18 @@ pub const GltfMetallicRoughness = struct {
             gpu.heapConstantOffsetMapping(0, 3, .{ .read_write_storage_buffer_ext = true }, resource_heap.stride * gpu.materials_slot, resource_heap.stride),
         };
 
-        const vertex_mapping_info: vk.ShaderDescriptorSetAndBindingMappingInfoEXT = .{
-            .mapping_count = @intCast(vertex_mappings.len),
-            .p_mappings = vertex_mappings.ptr,
-        };
-        const fragment_mapping_info: vk.ShaderDescriptorSetAndBindingMappingInfoEXT = .{
-            .mapping_count = @intCast(fragment_mappings.len),
-            .p_mappings = fragment_mappings.ptr,
-        };
+        const shaders = try gpu.createGraphicsShaders(
+            gfx,
+            &shader_mesh_vert,
+            &shader_mesh_frag,
+            vertex_mappings,
+            fragment_mappings,
+        );
+        try deletion_queue.push(.{ .shader = shaders[0] });
+        try deletion_queue.push(.{ .shader = shaders[1] });
 
-        const vertex_code align(4) = @embedFile("shader.mesh.vert").*;
-        const fragment_code align(4) = @embedFile("shader.mesh.frag").*;
-        const shader_create_infos: [2]vk.ShaderCreateInfoEXT = .{
-            .{
-                .p_next = &vertex_mapping_info,
-                .flags = .{ .link_stage_ext = true, .descriptor_heap_ext = true },
-                .stage = .{ .vertex = true },
-                .next_stage = .{ .fragment = true },
-                .code_type = .spirv_ext,
-                .code_size = vertex_code.len,
-                .p_code = &vertex_code,
-                .p_name = "main",
-            },
-            .{
-                .p_next = &fragment_mapping_info,
-                .flags = .{ .link_stage_ext = true, .descriptor_heap_ext = true },
-                .stage = .{ .fragment = true },
-                .next_stage = .{},
-                .code_type = .spirv_ext,
-                .code_size = fragment_code.len,
-                .p_code = &fragment_code,
-                .p_name = "main",
-            },
-        };
-        var shaders: [2]vk.ShaderEXT = undefined;
-        const result = try gfx.device.createShadersEXT(&shader_create_infos, null, &shaders);
-        assert(result == .success);
-
-        var pipeline_settings: gpu.PipelineSettings = .{
+        var pipeline: gpu.GraphicsPipeline = .{
+            .shaders = shaders,
             .topology = .triangle_list,
             .mode = .fill,
             .cull_mode = .{ .back = true },
@@ -104,28 +82,19 @@ pub const GltfMetallicRoughness = struct {
             .depth_compare_op = .greater_or_equal,
             .blend_enable = .false,
             .blend_mode = .additive,
-            .vertex_mappings = vertex_mappings,
-            .fragment_mappings = fragment_mappings,
         };
 
-        const opaque_pipeline = pipeline_settings;
+        const opaque_pipeline = pipeline;
 
-        pipeline_settings.blend_enable = .true;
-        pipeline_settings.blend_mode = .additive;
-        pipeline_settings.depth_write_enable = .false;
+        pipeline.blend_enable = .true;
+        pipeline.blend_mode = .additive;
+        pipeline.depth_write_enable = .false;
 
-        const transparent_pipeline = pipeline_settings;
+        const transparent_pipeline = pipeline;
 
         return .{
-            .shaders = shaders,
             .opaque_pipeline = opaque_pipeline,
             .transparent_pipeline = transparent_pipeline,
         };
-    }
-
-    pub fn deinit(self: *const GltfMetallicRoughness, gfx: *const Gfx) void {
-        for (self.shaders) |shader| {
-            gfx.device.destroyShaderEXT(shader, null);
-        }
     }
 };

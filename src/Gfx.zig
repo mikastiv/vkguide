@@ -60,7 +60,7 @@ pub fn init(allocator: std.mem.Allocator, window: *const Window, debug_mode: boo
     const physical_device = try vkk.PhysicalDevice.select(allocator, instance, .{
         .surface = surface,
         .preferred_types = &.{.discrete_gpu},
-        .minimum_api_version = vk.API_VERSION_1_3,
+        .minimum_api_version = vk.API_VERSION_1_4,
         .required_extensions = &.{
             vk.device_extensions.khr_swapchain.name,
             vk.device_extensions.khr_shader_untyped_pointers.name,

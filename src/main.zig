@@ -13,6 +13,9 @@ const mksv = @import("mksv");
 const material = @import("material.zig");
 const c = @import("c");
 
+const shader_gradient align(4) = @embedFile("shader.gradient").*;
+const shader_sky align(4) = @embedFile("shader.sky").*;
+
 const Gfx = @import("Gfx.zig");
 const Window = @import("Window.zig");
 const Camera = @import("Camera.zig");
@@ -42,10 +45,8 @@ const DefaultData = struct {
 var default_data: DefaultData = undefined;
 
 const RenderLoopState = struct {
-    // frame number since beginning
-    frame_number: u64 = 0,
-    // current cpu frame (< frame_overlap)
-    current_frame: u32 = 0,
+    frame_count: u64 = 0,
+    frame_index: u32 = 0,
     next_signal_value: u64 = frame_overlap + 1,
     resize_requested: bool = false,
     stop_rendering: bool = false,
@@ -254,11 +255,15 @@ pub fn main(init: std.process.Init) !void {
         gpu.heapConstantOffsetMapping(1, 0, .{ .read_write_image_ext = true }, gpu.draw_image_slot * resource_heap.stride, resource_heap.stride),
     };
 
-    const gradient_pipeline = try gpu.createComputePipeline(&gfx, @alignCast(@embedFile("shader.gradient")), compute_mappings);
-    try main_deletion_queue.push(.{ .pipeline = gradient_pipeline });
+    const gradient_pipeline: gpu.ComputePipeline = .{
+        .shader = try gpu.createComputeShader(&gfx, &shader_gradient, compute_mappings),
+    };
+    try main_deletion_queue.push(.{ .shader = gradient_pipeline.shader });
 
-    const sky_pipeline = try gpu.createComputePipeline(&gfx, @alignCast(@embedFile("shader.sky")), compute_mappings);
-    try main_deletion_queue.push(.{ .pipeline = sky_pipeline });
+    const sky_pipeline: gpu.ComputePipeline = .{
+        .shader = try gpu.createComputeShader(&gfx, &shader_sky, compute_mappings),
+    };
+    try main_deletion_queue.push(.{ .shader = sky_pipeline.shader });
 
     var background_effects: std.ArrayList(gpu.ComputeEffect) = .empty;
     var current_background_effect: u32 = 0;
@@ -272,8 +277,13 @@ pub fn main(init: std.process.Init) !void {
     compute_data.data1 = .{ 0.1, 0.2, 0.4, 0.97 };
     try background_effects.append(static_allocator, .{ .name = "sky", .pipeline = sky_pipeline, .data = compute_data });
 
-    const gltf_metallic_roughness: material.GltfMetallicRoughness = try .init(&gfx, draw_image.format, depth_image.format, &resource_heap);
-    defer gltf_metallic_roughness.deinit(&gfx);
+    const gltf_metallic_roughness: material.GltfMetallicRoughness = try .init(
+        &gfx,
+        draw_image.format,
+        depth_image.format,
+        &resource_heap,
+        &main_deletion_queue,
+    );
 
     var meshes: std.ArrayList(MeshAsset) = .empty;
     var materials: std.ArrayList(material.Instance) = .empty;
@@ -380,14 +390,14 @@ pub fn main(init: std.process.Init) !void {
 
         main_draw_ctx.opaque_surfaces.clearRetainingCapacity();
         main_draw_ctx.transparent_surfaces.clearRetainingCapacity();
-        main_draw_ctx.frame_index = render_loop_state.current_frame;
+        main_draw_ctx.frame_index = render_loop_state.frame_index;
 
         if (scenes.get("structure")) |scene| {
             try scene.draw(static_allocator, nodes.items, materials.items, math.mat.identity(Mat4), &main_draw_ctx);
         }
 
-        const frame = &frames[render_loop_state.current_frame];
-        const image_index = try beginFrame(
+        const frame = &frames[render_loop_state.frame_index];
+        const swapchain_image_index = try beginFrame(
             &gfx,
             &swapchain,
             frame.swapchain_semaphore,
@@ -395,9 +405,9 @@ pub fn main(init: std.process.Init) !void {
             &render_loop_state,
         ) orelse continue;
 
-        const render_semaphore = render_semaphores[image_index];
+        const render_semaphore = render_semaphores[swapchain_image_index];
         const effect = &background_effects.items[current_background_effect];
-        const swapchain_image = swapchain.images[image_index];
+        const swapchain_image = swapchain.images[swapchain_image_index];
 
         const aspect_ratio = math.aspectRatio(draw_extent.width, draw_extent.height);
 
@@ -411,7 +421,7 @@ pub fn main(init: std.process.Init) !void {
         scene_data.ambient_color = .{ 0.1, 0.1, 0.1, 0.1 };
         scene_data.sunlight_color = .{ 1, 1, 1, 1 };
         scene_data.sunlight_direction = math.vec.normalize(Vec4{ 0, 1, 0.5, 1 });
-        const scene_data_offset = @sizeOf(@TypeOf(scene_data)) * render_loop_state.current_frame;
+        const scene_data_offset = @sizeOf(@TypeOf(scene_data)) * render_loop_state.frame_index;
         try scene_data_buffer.mapCopyData(&gfx, std.mem.asBytes(&scene_data), scene_data_offset);
 
         imgui.ImGui_ImplVulkan_NewFrame();
@@ -436,8 +446,8 @@ pub fn main(init: std.process.Init) !void {
 
         frame.deletion_queue.flush(&gfx);
 
-        try gfx.device.resetCommandPool(frames[render_loop_state.current_frame].command_pool, .{});
-        const cmd = frames[render_loop_state.current_frame].command_buffer;
+        try gfx.device.resetCommandPool(frames[render_loop_state.frame_index].command_pool, .{});
+        const cmd = frames[render_loop_state.frame_index].command_buffer;
 
         const cmd_begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit = true } };
         try cmd.beginCommandBuffer(&cmd_begin_info);
@@ -452,16 +462,16 @@ pub fn main(init: std.process.Init) !void {
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, depth_image.handle, .undefined, .general, .{ .depth = true });
 
-        drawGeometry(cmd, draw_image.view, depth_image.view, draw_extent, &gltf_metallic_roughness.shaders, &main_draw_ctx);
+        drawGeometry(cmd, draw_image.view, depth_image.view, draw_extent, &gltf_metallic_roughness, &main_draw_ctx);
 
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, swapchain_image, .undefined, .general, .{ .color = true });
 
-        gpu.copyImageToImage(cmd, draw_image.handle, swapchain.images[image_index], draw_extent, swapchain.extent);
+        gpu.copyImageToImage(cmd, draw_image.handle, swapchain.images[swapchain_image_index], draw_extent, swapchain.extent);
 
         gpu.transitionImage(cmd, swapchain_image, .general, .general, .{ .color = true });
 
-        drawImGui(cmd, swapchain.image_views[image_index], swapchain.extent);
+        drawImGui(cmd, swapchain.image_views[swapchain_image_index], swapchain.extent);
 
         gpu.transitionImage(cmd, swapchain_image, .general, .present_src_khr, .{ .color = true });
 
@@ -481,7 +491,7 @@ pub fn main(init: std.process.Init) !void {
             .p_wait_semaphores = @ptrCast(&render_semaphore),
             .swapchain_count = 1,
             .p_swapchains = @ptrCast(&swapchain.handle),
-            .p_image_indices = @ptrCast(&image_index),
+            .p_image_indices = @ptrCast(&swapchain_image_index),
         };
 
         const present_result = gfx.gfx_queue.presentKHR(&present_info) catch |err|
@@ -506,7 +516,7 @@ fn drawGeometry(
     image_view: vk.ImageView,
     depth_view: vk.ImageView,
     extent: vk.Extent2D,
-    shaders: []const vk.ShaderEXT,
+    mat: *const material.GltfMetallicRoughness,
     draw_ctx: *const DrawContext,
 ) void {
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
@@ -559,9 +569,6 @@ fn drawGeometry(
     var blend_enable: vk.Bool32 = .false;
     cmd.setColorBlendEnableEXT(0, @ptrCast(&blend_enable));
 
-    assert(shaders.len == 2);
-    cmd.bindShadersEXT(&.{ .{ .vertex = true }, .{ .fragment = true } }, shaders);
-
     var blend_mode: gpu.BlendMode = .additive;
     var blend_equation: vk.ColorBlendEquationEXT = .{
         .src_color_blend_factor = .src_alpha,
@@ -572,6 +579,9 @@ fn drawGeometry(
         .alpha_blend_op = .add,
     };
     cmd.setColorBlendEquationEXT(0, @ptrCast(&blend_equation));
+
+    // FIXME: can be different for transparent surfaces
+    cmd.bindShadersEXT(&.{ .{ .vertex = true }, .{ .fragment = true } }, &mat.opaque_pipeline.shaders);
 
     const surface_groups: []const []const RenderObject = &.{ draw_ctx.opaque_surfaces.items, draw_ctx.transparent_surfaces.items };
     for (surface_groups) |surfaces| {
@@ -654,7 +664,7 @@ fn drawBackground(
     draw_extent: vk.Extent2D,
     effect: *const gpu.ComputeEffect,
 ) void {
-    cmd.bindPipeline(.compute, effect.pipeline);
+    cmd.bindShadersEXT(&.{.{ .compute = true }}, @ptrCast(&effect.pipeline.shader));
 
     cmd.pushDataEXT(&.{
         .offset = 0,
@@ -1079,8 +1089,8 @@ fn endFrame(
     const submit = vkinit.submitInfo(&cmd_info, @ptrCast(&wait_info), &signal_infos);
     try gfx.gfx_queue.submit2(@ptrCast(&submit), .null);
 
-    render_loop_state.current_frame = (render_loop_state.current_frame + 1) % frame_overlap;
-    render_loop_state.frame_number += 1;
+    render_loop_state.frame_index = (render_loop_state.frame_index + 1) % frame_overlap;
+    render_loop_state.frame_count += 1;
     render_loop_state.next_signal_value += 1;
 }
 

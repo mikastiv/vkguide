@@ -74,7 +74,7 @@ pub const MeshAsset = struct {
 
 pub const ComputeEffect = struct {
     name: [:0]const u8,
-    pipeline: vk.Pipeline,
+    pipeline: ComputePipeline,
     data: ComputePushConstants,
 };
 
@@ -630,46 +630,41 @@ pub fn uploadMesh(
     };
 }
 
-pub fn createComputePipeline(
+pub const ComputePipeline = struct {
+    shader: vk.ShaderEXT,
+};
+
+pub fn createComputeShader(
     gfx: *const Gfx,
     shader_bytecode: []align(4) const u8,
     mappings: []const vk.DescriptorSetAndBindingMappingEXT,
-) !vk.Pipeline {
-    const shader = try createShaderModule(gfx, shader_bytecode);
-    defer gfx.device.destroyShaderModule(shader, null);
-
+) !vk.ShaderEXT {
     const mapping_info: vk.ShaderDescriptorSetAndBindingMappingInfoEXT = .{
         .mapping_count = @intCast(mappings.len),
         .p_mappings = mappings.ptr,
     };
 
-    const stage_info: vk.PipelineShaderStageCreateInfo = .{
-        .p_next = if (mappings.len > 0) &mapping_info else null,
+    const shader_create_info: vk.ShaderCreateInfoEXT = .{
+        .p_next = &mapping_info,
+        .flags = .{ .descriptor_heap_ext = true },
         .stage = .{ .compute = true },
-        .module = shader,
+        .code_type = .spirv_ext,
+        .code_size = shader_bytecode.len,
+        .p_code = shader_bytecode.ptr,
         .p_name = "main",
     };
 
-    const flags: vk.PipelineCreateFlags2CreateInfo = .{
-        .flags = .{ .descriptor_heap_ext = true },
-    };
-
-    const pipeline_info: vk.ComputePipelineCreateInfo = .{
-        .p_next = &flags,
-        .stage = stage_info,
-        .base_pipeline_index = 0,
-    };
-
-    var pipeline: vk.Pipeline = .null;
-    const result = try gfx.device.createComputePipelines(.null, @ptrCast(&pipeline_info), null, @ptrCast(&pipeline));
+    var shader: vk.ShaderEXT = undefined;
+    const result = try gfx.device.createShadersEXT(@ptrCast(&shader_create_info), null, @ptrCast(&shader));
     assert(result == .success);
 
-    return pipeline;
+    return shader;
 }
 
 pub const BlendMode = enum { additive, alpha_blend };
 
-pub const PipelineSettings = struct {
+pub const GraphicsPipeline = struct {
+    shaders: [2]vk.ShaderEXT,
     topology: vk.PrimitiveTopology,
     mode: vk.PolygonMode,
     cull_mode: vk.CullModeFlags,
@@ -680,163 +675,52 @@ pub const PipelineSettings = struct {
     depth_compare_op: vk.CompareOp,
     blend_enable: vk.Bool32,
     blend_mode: BlendMode,
-    vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT,
-    fragment_mappings: []const vk.DescriptorSetAndBindingMappingEXT,
 };
 
-pub fn createGraphicsPipeline(gfx: *const Gfx, settings: PipelineSettings) !vk.Pipeline {
-    const vertex_shader = try createShaderModule(gfx, settings.vertex_shader);
-    defer gfx.device.destroyShaderModule(vertex_shader, null);
-
-    const fragment_shader = try createShaderModule(gfx, settings.fragment_shader);
-    defer gfx.device.destroyShaderModule(fragment_shader, null);
-
+pub fn createGraphicsShaders(
+    gfx: *const Gfx,
+    vertex_bytecode: []align(4) const u8,
+    fragment_bytecode: []align(4) const u8,
+    vertex_mappings: []const vk.DescriptorSetAndBindingMappingEXT,
+    fragment_mappings: []const vk.DescriptorSetAndBindingMappingEXT,
+) ![2]vk.ShaderEXT {
     const vertex_mapping_info: vk.ShaderDescriptorSetAndBindingMappingInfoEXT = .{
-        .mapping_count = @intCast(settings.vertex_mappings.len),
-        .p_mappings = settings.vertex_mappings.ptr,
+        .mapping_count = @intCast(vertex_mappings.len),
+        .p_mappings = vertex_mappings.ptr,
     };
     const fragment_mapping_info: vk.ShaderDescriptorSetAndBindingMappingInfoEXT = .{
-        .mapping_count = @intCast(settings.fragment_mappings.len),
-        .p_mappings = settings.fragment_mappings.ptr,
+        .mapping_count = @intCast(fragment_mappings.len),
+        .p_mappings = fragment_mappings.ptr,
     };
-    const shader_stage_infos = [_]vk.PipelineShaderStageCreateInfo{
+
+    const shader_create_infos: [2]vk.ShaderCreateInfoEXT = .{
         .{
-            .p_next = if (settings.vertex_mappings.len > 0) &vertex_mapping_info else null,
+            .p_next = &vertex_mapping_info,
+            .flags = .{ .link_stage_ext = true, .descriptor_heap_ext = true },
             .stage = .{ .vertex = true },
-            .module = vertex_shader,
+            .next_stage = .{ .fragment = true },
+            .code_type = .spirv_ext,
+            .code_size = vertex_bytecode.len,
+            .p_code = vertex_bytecode.ptr,
             .p_name = "main",
         },
         .{
-            .p_next = if (settings.fragment_mappings.len > 0) &fragment_mapping_info else null,
+            .p_next = &fragment_mapping_info,
+            .flags = .{ .link_stage_ext = true, .descriptor_heap_ext = true },
             .stage = .{ .fragment = true },
-            .module = fragment_shader,
+            .next_stage = .{},
+            .code_type = .spirv_ext,
+            .code_size = fragment_bytecode.len,
+            .p_code = fragment_bytecode.ptr,
             .p_name = "main",
         },
     };
 
-    const vertex_input_info: vk.PipelineVertexInputStateCreateInfo = .{};
-
-    const input_assembly_info: vk.PipelineInputAssemblyStateCreateInfo = .{
-        .topology = settings.topology,
-        .primitive_restart_enable = .false,
-    };
-
-    const viewport_state_info: vk.PipelineViewportStateCreateInfo = .{
-        .viewport_count = 1,
-        .scissor_count = 1,
-    };
-
-    const rasterizer_info: vk.PipelineRasterizationStateCreateInfo = .{
-        .depth_clamp_enable = .false,
-        .rasterizer_discard_enable = .false,
-        .polygon_mode = settings.mode,
-        .line_width = 1.0,
-        .cull_mode = settings.cull_mode,
-        .front_face = settings.front_face,
-        .depth_bias_enable = .false,
-        .depth_bias_constant_factor = 0.0,
-        .depth_bias_clamp = 0.0,
-        .depth_bias_slope_factor = 0.0,
-    };
-
-    const multisample_info: vk.PipelineMultisampleStateCreateInfo = .{
-        .rasterization_samples = .{ .@"1" = true },
-        .sample_shading_enable = .false,
-        .min_sample_shading = 1.0,
-        .alpha_to_coverage_enable = .false,
-        .alpha_to_one_enable = .false,
-    };
-
-    const depth_stencil_info: vk.PipelineDepthStencilStateCreateInfo = .{
-        .depth_test_enable = .true,
-        .depth_write_enable = settings.depth_write_enable,
-        .depth_compare_op = settings.depth_compare_op,
-        .depth_bounds_test_enable = .false,
-        .stencil_test_enable = .false,
-        .front = .{
-            .fail_op = .keep,
-            .pass_op = .keep,
-            .depth_fail_op = .keep,
-            .compare_op = .never,
-            .compare_mask = 0,
-            .write_mask = 0,
-            .reference = 0,
-        },
-        .back = .{
-            .fail_op = .keep,
-            .pass_op = .keep,
-            .depth_fail_op = .keep,
-            .compare_op = .never,
-            .compare_mask = 0,
-            .write_mask = 0,
-            .reference = 0,
-        },
-        .min_depth_bounds = 0,
-        .max_depth_bounds = 1,
-    };
-
-    const color_blend_attachment: vk.PipelineColorBlendAttachmentState = .{
-        .blend_enable = settings.blend_enable,
-        .src_color_blend_factor = .src_alpha,
-        .dst_color_blend_factor = switch (settings.blend_mode) {
-            .additive => .one,
-            .alpha_blend => .one_minus_src_alpha,
-        },
-        .color_blend_op = .add,
-        .src_alpha_blend_factor = .one,
-        .dst_alpha_blend_factor = .one_minus_src_alpha,
-        .alpha_blend_op = .add,
-        .color_write_mask = .{ .r = true, .g = true, .b = true, .a = true },
-    };
-    const color_blend_info: vk.PipelineColorBlendStateCreateInfo = .{
-        .logic_op_enable = .false,
-        .logic_op = .copy,
-        .attachment_count = 1,
-        .p_attachments = @ptrCast(&color_blend_attachment),
-        .blend_constants = .{ 0, 0, 0, 0 },
-    };
-
-    const dynamic_states: []const vk.DynamicState = &.{ .viewport, .scissor };
-    const dynamic_state_info: vk.PipelineDynamicStateCreateInfo = .{
-        .dynamic_state_count = @intCast(dynamic_states.len),
-        .p_dynamic_states = dynamic_states.ptr,
-    };
-
-    const rendering_ci: vk.PipelineRenderingCreateInfo = .{
-        .view_mask = 0,
-        .color_attachment_count = 1,
-        .p_color_attachment_formats = @ptrCast(&settings.format),
-        .depth_attachment_format = settings.depth_format,
-        .stencil_attachment_format = .undefined,
-    };
-
-    const flags: vk.PipelineCreateFlags2CreateInfo = .{
-        .flags = .{ .descriptor_heap_ext = true },
-        .p_next = &rendering_ci,
-    };
-
-    const pipeline_info: vk.GraphicsPipelineCreateInfo = .{
-        .p_next = &flags,
-        .stage_count = @intCast(shader_stage_infos.len),
-        .p_stages = &shader_stage_infos,
-        .p_vertex_input_state = &vertex_input_info,
-        .p_input_assembly_state = &input_assembly_info,
-        .p_tessellation_state = null,
-        .p_viewport_state = &viewport_state_info,
-        .p_rasterization_state = &rasterizer_info,
-        .p_multisample_state = &multisample_info,
-        .p_depth_stencil_state = &depth_stencil_info,
-        .p_color_blend_state = &color_blend_info,
-        .p_dynamic_state = &dynamic_state_info,
-        .subpass = 0,
-        .base_pipeline_index = 0,
-    };
-
-    var pipeline: vk.Pipeline = .null;
-    const result = try gfx.device.createGraphicsPipelines(.null, @ptrCast(&pipeline_info), null, @ptrCast(&pipeline));
+    var shaders: [2]vk.ShaderEXT = undefined;
+    const result = try gfx.device.createShadersEXT(&shader_create_infos, null, &shaders);
     assert(result == .success);
 
-    return pipeline;
+    return shaders;
 }
 
 fn createShaderModule(gfx: *const Gfx, bytecode: []align(4) const u8) !vk.ShaderModule {
