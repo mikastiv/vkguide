@@ -685,6 +685,14 @@ fn extractMipMapMode(filter: Gltf.Sampler.Filter) vk.SamplerMipmapMode {
     };
 }
 
+fn extractAddressMode(mode: Gltf.Sampler.Wrap) vk.SamplerAddressMode {
+    return switch (mode) {
+        .repeat => .repeat,
+        .mirrored_repeat => .mirrored_repeat,
+        .clamp_to_edge => .clamp_to_edge,
+    };
+}
+
 fn loadGltf(
     scratch_allocator: std.mem.Allocator,
     static_allocator: std.mem.Allocator,
@@ -732,8 +740,8 @@ fn loadGltf(
             .mag_filter = extractFilter(sampler.magFilter orelse .nearest),
             .min_filter = extractFilter(sampler.minFilter orelse .nearest),
             .mipmap_mode = extractMipMapMode(sampler.minFilter orelse .nearest),
-            .address_mode_u = .repeat,
-            .address_mode_v = .repeat,
+            .address_mode_u = extractAddressMode(sampler.wrapS),
+            .address_mode_v = extractAddressMode(sampler.wrapT),
             .address_mode_w = .repeat,
             .mip_lod_bias = 0,
             .anisotropy_enable = .false,
@@ -750,32 +758,17 @@ fn loadGltf(
     const base_images_index = images.items.len;
     try images.ensureTotalCapacity(static_allocator, images.items.len + gltf.images.len);
     for (gltf.images) |gltf_image| {
-        var image: ?gpu.Image = null;
+        var image_data: ?[]const u8 = null;
         if (gltf_image.uri) |uri| {
-            const img_data = try Gltf.loadUri(scratch_allocator, io, parent_dir, uri);
-            var w: c_int = 0;
-            var h: c_int = 0;
-            const channels = 4;
-            const pixels = c.stbi_load_from_memory(img_data.ptr, @intCast(img_data.len), &w, &h, null, channels);
-            defer c.stbi_image_free(pixels);
-
-            if (pixels != null) {
-                const width: u32 = @intCast(w);
-                const height: u32 = @intCast(h);
-                image = try .initWithData(
-                    gfx,
-                    .r8g8b8a8_unorm,
-                    .{ .width = width, .height = height },
-                    .{ .sampled = true },
-                    false,
-                    imm,
-                    pixels[0 .. width * height * channels],
-                );
-            }
+            image_data = try Gltf.loadUri(scratch_allocator, io, parent_dir, uri);
         } else if (gltf_image.bufferView) |bufferView| {
             const view = gltf.bufferViews[bufferView];
             const buffer = gltf_buffers[view.buffer];
-            const img_data = buffer[view.byteOffset..][0..view.byteLength];
+            image_data = buffer[view.byteOffset..][0..view.byteLength];
+        }
+
+        var image: ?gpu.Image = null;
+        if (image_data) |img_data| {
             var w: c_int = 0;
             var h: c_int = 0;
             const channels = 4;
@@ -831,8 +824,8 @@ fn loadGltf(
             mat_resources.metal_rough_factors[1] = pbr.roughnessFactor;
             if (pbr.baseColorTexture) |tex_info| {
                 const texture = gltf.textures[tex_info.index];
-                const img = texture.source.?;
-                const sampler = texture.sampler.?;
+                const img = texture.source orelse default_data.checkerboard_image;
+                const sampler = texture.sampler orelse default_data.nearest_sampler;
                 mat_resources.color_image_index = @intCast(base_images_index + img);
                 mat_resources.color_sampler_index = @intCast(base_sampler_index + sampler);
             }
