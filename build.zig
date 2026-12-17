@@ -34,7 +34,6 @@ pub fn build(b: *std.Build) void {
 
     const wf = b.addWriteFiles();
     const stb_src = wf.add("stb_image.c",
-        \\#define STB_IMAGE_IMPLEMENTATION
         \\#include "stb_image.h"
         \\
     );
@@ -46,6 +45,19 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     translator.addIncludePath(stb_include);
+
+    const stb_image = b.addLibrary(.{
+        .name = "stb_image",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = .fast,
+            .link_libc = true,
+        }),
+    });
+    stb_image.root_module.addIncludePath(stb_include);
+    stb_image.root_module.addCSourceFile(.{ .file = stb_src });
+    stb_image.root_module.addCMacro("STB_IMAGE_IMPLEMENTATION", "1");
 
     const imgui = buildImGui(b, target, optimize, sdl.artifact("SDL3"));
 
@@ -66,8 +78,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
-    exe.root_module.addCSourceFile(.{ .file = stb_src });
-    exe.root_module.addIncludePath(stb_include);
+    exe.root_module.linkLibrary(stb_image);
 
     b.installArtifact(exe);
 
@@ -115,7 +126,7 @@ fn buildImGui(
         .linkage = .static,
         .root_module = b.createModule(.{
             .target = target,
-            .optimize = optimize,
+            .optimize = .fast,
             .link_libcpp = true,
         }),
     });
