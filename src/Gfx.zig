@@ -180,7 +180,7 @@ pub fn getDescriptorHeapProperties(self: *const Gfx) DescriptorHeapProperties {
 
     return .{
         .resource_heap_alignment = heap_properties.resource_heap_alignment,
-        .sampler_heap_alignment = heap_properties.resource_heap_alignment,
+        .sampler_heap_alignment = heap_properties.sampler_heap_alignment,
         .descriptor = .{
             .buffer = .{
                 .alignment = heap_properties.buffer_descriptor_alignment,
