@@ -32,6 +32,7 @@ const Vec4 = math.Vec4;
 const Mat4 = math.Mat4;
 const Rgba = mksv.image.Rgba;
 const MeshAsset = gpu.MeshAsset;
+const RenderObject = gpu.RenderObject;
 
 const DefaultData = struct {
     white_image: u32,
@@ -112,6 +113,7 @@ const Node = struct {
                     .material = mat.*,
                     .transform = node_matrix,
                     .vertex_buffer_address = mesh.buffers.vertex_buffer.device_address,
+                    .bounds = surface.bounds,
                 };
                 if (mat.pipeline.blend_enable == .true) {
                     try ctx.transparent_surfaces.append(allocator, def);
@@ -126,15 +128,6 @@ const Node = struct {
             try child.draw(allocator, nodes, materials, top_matrix, ctx);
         }
     }
-};
-
-const RenderObject = struct {
-    index_count: u32,
-    first_index: u32,
-    index_buffer: vk.Buffer,
-    material: material.Instance,
-    transform: Mat4,
-    vertex_buffer_address: vk.DeviceAddress,
 };
 
 const DrawContext = struct {
@@ -436,6 +429,18 @@ pub fn main(init: std.process.Init) !void {
         const scene_data_offset = @sizeOf(@TypeOf(scene_data)) * render_loop_state.frame_index;
         try scene_data_buffer.mapCopyData(&gfx, std.mem.asBytes(&scene_data), scene_data_offset);
 
+        // frustum culling
+        var i: usize = 0;
+        while (i < main_draw_ctx.opaque_surfaces.items.len) {
+            if (!main_draw_ctx.opaque_surfaces.items[i].isVisible(scene_data.view_proj)) {
+                _ = main_draw_ctx.opaque_surfaces.swapRemove(i);
+                continue;
+            }
+            i += 1;
+        }
+
+        // TODO: sort by materials
+
         imgui.ImGui_ImplVulkan_NewFrame();
         imgui.ImGui_ImplSDL3_NewFrame();
         imgui.igNewFrame();
@@ -614,15 +619,15 @@ fn drawGeometry(
     var shaders = mat.opaque_pipeline.shaders;
     cmd.bindShadersEXT(&.{ .{ .vertex = true }, .{ .fragment = true } }, &shaders);
 
-    const surface_groups: []const []const RenderObject = &.{ draw_ctx.opaque_surfaces.items, draw_ctx.transparent_surfaces.items };
+    var index_buffer: vk.Buffer = .null;
+
+    const surface_groups: []const []const RenderObject = &.{
+        draw_ctx.opaque_surfaces.items,
+        draw_ctx.transparent_surfaces.items,
+    };
     for (surface_groups) |surfaces| {
         for (surfaces) |*draw| {
             const pipeline = &draw.material.pipeline;
-
-            if (pipeline.shaders[0] != shaders[0] or pipeline.shaders[1] != shaders[1]) {
-                shaders = pipeline.shaders;
-                cmd.bindShadersEXT(&.{ .{ .vertex = true }, .{ .fragment = true } }, &shaders);
-            }
 
             if (pipeline.cull_mode.toInt() != cull_mode.toInt()) {
                 cull_mode = pipeline.cull_mode;
@@ -668,7 +673,15 @@ fn drawGeometry(
                 cmd.setColorBlendEquationEXT(0, @ptrCast(&blend_equation));
             }
 
-            cmd.bindIndexBuffer(draw.index_buffer, 0, .uint32);
+            if (pipeline.shaders[0] != shaders[0] or pipeline.shaders[1] != shaders[1]) {
+                shaders = pipeline.shaders;
+                cmd.bindShadersEXT(&.{ .{ .vertex = true }, .{ .fragment = true } }, &shaders);
+            }
+
+            if (draw.index_buffer != index_buffer) {
+                index_buffer = draw.index_buffer;
+                cmd.bindIndexBuffer(index_buffer, 0, .uint32);
+            }
 
             const push: gpu.DrawPushConstants = .{
                 .world_matrix = draw.transform,
@@ -1010,10 +1023,26 @@ fn loadGltf(
 
             const mat_index = if (p.material) |idx| base_material_index + idx else base_material_index;
 
+            var minpos = slice[0].position;
+            var maxpos = minpos;
+
+            for (slice) |vertex| {
+                minpos = math.vec.min(minpos, vertex.position);
+                maxpos = math.vec.max(maxpos, vertex.position);
+            }
+
+            var bounds: gpu.Bounds = .{
+                .origin = math.vec.div(math.vec.add(maxpos, minpos), 2),
+                .extents = math.vec.div(math.vec.sub(maxpos, minpos), 2),
+                .sphere_radius = 0,
+            };
+            bounds.sphere_radius = math.vec.length(bounds.extents);
+
             try surfaces.append(static_allocator, .{
                 .start_index = @intCast(start_index),
                 .count = @intCast(count),
                 .material = @intCast(mat_index),
+                .bounds = bounds,
             });
         }
 

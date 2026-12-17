@@ -63,72 +63,70 @@ pub const vec4 = struct {
 
 pub const vec = struct {
     pub inline fn neg(v: anytype) @TypeOf(v) {
-        const V = @TypeOf(v);
-        const T = Child(V);
+        const T = @TypeOf(v);
+        const V = @Vector(vec.size(T), Child(T));
 
-        const Vec = @Vector(vec.size(V), T);
-
-        const x: Vec = v;
+        const x: V = v;
 
         return -x;
     }
 
     pub inline fn add(a: anytype, b: @TypeOf(a)) @TypeOf(a, b) {
-        const V = @TypeOf(a);
-        const T = Child(V);
+        const T = @TypeOf(a);
+        const V = @Vector(vec.size(T), Child(T));
 
-        const Vec = @Vector(vec.size(V), T);
-
-        const x: Vec = a;
-        const y: Vec = b;
+        const x: V = a;
+        const y: V = b;
 
         return x + y;
     }
 
     pub inline fn sub(a: anytype, b: @TypeOf(a)) @TypeOf(a, b) {
-        const V = @TypeOf(a);
-        const T = Child(V);
+        const T = @TypeOf(a);
+        const V = @Vector(vec.size(T), Child(T));
 
-        const Vec = @Vector(vec.size(V), T);
-
-        const x: Vec = a;
-        const y: Vec = b;
+        const x: V = a;
+        const y: V = b;
 
         return x - y;
     }
 
     pub inline fn mul(a: anytype, b: Child(@TypeOf(a))) @TypeOf(a) {
-        const V = @TypeOf(a);
-        const T = Child(V);
+        const T = @TypeOf(a);
+        const V = @Vector(vec.size(T), Child(T));
 
-        const Vec = @Vector(vec.size(V), T);
+        const x: V = a;
+        const y: V = @splat(b);
 
-        const x: Vec = a;
-        const y: Vec = @splat(b);
+        return x * y;
+    }
+
+    pub inline fn mulV(a: anytype, b: @TypeOf(a)) @TypeOf(a, b) {
+        const T = @TypeOf(a);
+        const V = @Vector(vec.size(T), Child(T));
+
+        const x: V = a;
+        const y: V = b;
 
         return x * y;
     }
 
     pub inline fn div(a: anytype, b: Child(@TypeOf(a))) @TypeOf(a) {
-        const V = @TypeOf(a);
-        const T = Child(V);
+        const T = @TypeOf(a);
+        const V = @Vector(vec.size(T), Child(T));
 
-        const Vec = @Vector(vec.size(V), T);
-
-        const x: Vec = a;
-        const y: Vec = @splat(b);
+        const x: V = a;
+        const y: V = @splat(b);
 
         return x / y;
     }
 
     pub inline fn dot(a: anytype, b: @TypeOf(a)) Child(@TypeOf(a)) {
-        const V = @TypeOf(a);
-        const T = Child(V);
+        const T = @TypeOf(a);
+        const V = @Vector(vec.size(T), Child(T));
 
-        const Vec = @Vector(vec.size(V), T);
-
-        const x: Vec = a;
-        const y: Vec = b;
+        const x: V = a;
+        const y: V = b;
 
         return @reduce(.Add, x * y);
     }
@@ -174,6 +172,26 @@ pub const vec = struct {
         const tmp4 = @shuffle(Base, tmp2, undefined, [3]i32{ 1, 2, 0 });
 
         return tmp3 - tmp4;
+    }
+
+    pub fn min(a: anytype, b: @TypeOf(a)) @TypeOf(a, b) {
+        const T = @TypeOf(a, b);
+        const V = @Vector(vec.size(T), Child(T));
+
+        const x: V = a;
+        const y: V = b;
+
+        return @min(x, y);
+    }
+
+    pub fn max(a: anytype, b: @TypeOf(a)) @TypeOf(a, b) {
+        const T = @TypeOf(a, b);
+        const V = @Vector(vec.size(T), Child(T));
+
+        const x: V = a;
+        const y: V = b;
+
+        return @max(x, y);
     }
 
     pub const Component = enum(i32) { x, y, z, w };
@@ -299,7 +317,7 @@ pub const mat = struct {
         const V = @TypeOf(v);
         const T = Child(V);
 
-        const Vec = @Vector(vec.size(V), T);
+        const Vec = @Vector(v.len, T);
 
         switch (M) {
             Mat2 => {

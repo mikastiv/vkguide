@@ -60,10 +60,66 @@ pub const MeshBuffers = struct {
     index_buffer: Buffer,
 };
 
+pub const Bounds = struct {
+    origin: Vec3,
+    extents: Vec3,
+    sphere_radius: f32,
+};
+
 pub const GeometrySurface = struct {
     start_index: u32,
     count: u32,
     material: u32,
+    bounds: Bounds,
+};
+
+pub const RenderObject = struct {
+    index_count: u32,
+    first_index: u32,
+    index_buffer: vk.Buffer,
+    material: material.Instance,
+    transform: Mat4,
+    vertex_buffer_address: vk.DeviceAddress,
+    bounds: Bounds,
+
+    pub fn isVisible(self: *const RenderObject, view_proj: math.Mat4) bool {
+        const corners: [8]Vec3 = .{
+            .{ 1, 1, 1 },
+            .{ 1, 1, -1 },
+            .{ 1, -1, 1 },
+            .{ 1, -1, -1 },
+            .{ -1, 1, 1 },
+            .{ -1, 1, -1 },
+            .{ -1, -1, 1 },
+            .{ -1, -1, -1 },
+        };
+
+        const matrix = math.mat.mul(view_proj, self.transform);
+        var min: Vec3 = .{ 1.5, 1.5, 1.5 };
+        var max: Vec3 = .{ -1.5, -1.5, -1.5 };
+
+        for (&corners) |corner| {
+            // project corner to clip space
+            const a = math.vec.mulV(corner, self.bounds.extents);
+            const b = math.vec.add(self.bounds.origin, a);
+            const c = math.vec3.toVec4(b, 1);
+
+            var v = math.mat.mulV(matrix, c);
+            // perspective correction
+            v[0] /= v[3];
+            v[1] /= v[3];
+            v[2] /= v[3];
+
+            min = math.vec.min(math.vec4.toVec3(v), min);
+            max = math.vec.max(math.vec4.toVec3(v), max);
+        }
+
+        if (min[2] > 1 or max[2] < 0 or min[0] > 1 or max[0] < -1 or min[1] > 1 or max[1] < -1) {
+            return false;
+        }
+
+        return true;
+    }
 };
 
 pub const MeshAsset = struct {
