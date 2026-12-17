@@ -52,6 +52,14 @@ const RenderLoopState = struct {
     stop_rendering: bool = false,
 };
 
+const EngineStats = struct {
+    frame_time: f32,
+    triangle_count: u32,
+    drawcall_count: u32,
+    scene_update_time: f32,
+    mesh_draw_time: f32,
+};
+
 const LoadedGltf = struct {
     top_nodes: []const u32,
 
@@ -337,6 +345,7 @@ pub fn main(init: std.process.Init) !void {
     var main_camera: Camera = .{ .pitch = 0, .yaw = 0, .position = .{ 0, 0, 5 }, .velocity = @splat(0) };
     var render_scale: f32 = 1.0;
     var render_loop_state: RenderLoopState = .{};
+    var stats = std.mem.zeroes(EngineStats);
     var last_tick = sdl.SDL_GetTicks();
     var fullscreen = false;
     var running = true;
@@ -345,7 +354,8 @@ pub fn main(init: std.process.Init) !void {
         const delta = ticks - last_tick;
         last_tick = ticks;
 
-        const delta_time = @as(f32, @floatFromInt(delta)) / std.time.ms_per_s;
+        const delta_time = ticksToMs(delta);
+        stats.frame_time = delta_time;
 
         var event: sdl.SDL_Event = undefined;
         while (sdl.SDL_PollEvent(&event)) {
@@ -396,6 +406,8 @@ pub fn main(init: std.process.Init) !void {
             try scene.draw(static_allocator, nodes.items, materials.items, math.mat.identity(Mat4), &main_draw_ctx);
         }
 
+        stats.scene_update_time = ticksToMs(sdl.SDL_GetTicks() - ticks);
+
         const frame = &frames[render_loop_state.frame_index];
         const swapchain_image_index = try beginFrame(
             &gfx,
@@ -442,6 +454,15 @@ pub fn main(init: std.process.Init) !void {
         }
         imgui.igEnd();
 
+        if (imgui.igBegin("Stats", null, 0)) {
+            imgui.igText("frametime %f ms", stats.frame_time);
+            imgui.igText("draw time %f ms", stats.mesh_draw_time);
+            imgui.igText("update time %f ms", stats.scene_update_time);
+            imgui.igText("triangles %i", stats.triangle_count);
+            imgui.igText("draws %i", stats.drawcall_count);
+        }
+        imgui.igEnd();
+
         imgui.igRender();
 
         frame.deletion_queue.flush(&gfx);
@@ -462,7 +483,7 @@ pub fn main(init: std.process.Init) !void {
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, depth_image.handle, .undefined, .general, .{ .depth = true });
 
-        drawGeometry(cmd, draw_image.view, depth_image.view, draw_extent, &gltf_metallic_roughness, &main_draw_ctx);
+        drawGeometry(cmd, draw_image.view, depth_image.view, draw_extent, &gltf_metallic_roughness, &main_draw_ctx, &stats);
 
         gpu.transitionImage(cmd, draw_image.handle, .general, .general, .{ .color = true });
         gpu.transitionImage(cmd, swapchain_image, .undefined, .general, .{ .color = true });
@@ -511,6 +532,10 @@ pub fn main(init: std.process.Init) !void {
     try gfx.device.deviceWaitIdle();
 }
 
+fn ticksToMs(ticks: u64) f32 {
+    return @as(f32, @floatFromInt(ticks)) / std.time.ms_per_s;
+}
+
 fn drawGeometry(
     cmd: CommandBuffer,
     image_view: vk.ImageView,
@@ -518,7 +543,13 @@ fn drawGeometry(
     extent: vk.Extent2D,
     mat: *const material.GltfMetallicRoughness,
     draw_ctx: *const DrawContext,
+    stats: *EngineStats,
 ) void {
+    stats.drawcall_count = 0;
+    stats.triangle_count = 0;
+
+    const start = sdl.SDL_GetTicks();
+
     const color_attachment = vkinit.renderingAttachmentInfo(image_view, .general, null);
     const depth_attachment = vkinit.renderingAttachmentInfo(depth_view, .general, .{ .depth_stencil = .{ .depth = 0, .stencil = 0 } });
 
@@ -653,10 +684,16 @@ fn drawGeometry(
             cmd.pushDataEXT(&push_info);
 
             cmd.drawIndexed(draw.index_count, 1, draw.first_index, 0, 0);
+
+            stats.drawcall_count += 1;
+            stats.triangle_count += draw.index_count / 3;
         }
     }
 
     cmd.endRendering();
+
+    const end = sdl.SDL_GetTicks();
+    stats.mesh_draw_time = ticksToMs(end - start);
 }
 
 fn drawBackground(
