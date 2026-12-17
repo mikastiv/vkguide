@@ -1,4 +1,5 @@
 const std = @import("std");
+const Translator = @import("translate_c").Translator;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -28,6 +29,24 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const stb = b.dependency("stb", .{});
+    const stb_include = stb.path(".");
+
+    const wf = b.addWriteFiles();
+    const stb_src = wf.add("stb_image.c",
+        \\#define STB_IMAGE_IMPLEMENTATION
+        \\#include "stb_image.h"
+        \\
+    );
+
+    const translate_c = b.dependency("translate_c", .{});
+    const translator: Translator = .init(translate_c, .{
+        .c_source_file = b.path("src/c.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    translator.addIncludePath(stb_include);
+
     const imgui = buildImGui(b, target, optimize, sdl.artifact("SDL3"));
 
     const exe = b.addExecutable(.{
@@ -43,9 +62,12 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "vma", .module = vma.module("vma-zig") },
                 .{ .name = "imgui", .module = imgui },
                 .{ .name = "mksv", .module = mksv.module("mksv") },
+                .{ .name = "c", .module = translator.mod },
             },
         }),
     });
+    exe.root_module.addCSourceFile(.{ .file = stb_src });
+    exe.root_module.addIncludePath(stb_include);
 
     b.installArtifact(exe);
 
@@ -58,10 +80,10 @@ pub fn build(b: *std.Build) void {
     run_cmd.addPassthruArgs();
 
     const optimize_shaders = optimize != .debug;
-    const wf = b.addWriteFiles();
-    const module_dir = createBentoModuleDir(b, wf);
+    const bento_wf = b.addWriteFiles();
+    const module_dir = createBentoModuleDir(b, bento_wf);
 
-    addBentoModule(b, wf, "src/shaders/input.bento");
+    addBentoModule(b, bento_wf, "src/shaders/input.bento");
 
     addBentoShader(b, exe, module_dir, "src/shaders/gradient.bento", optimize_shaders);
     addBentoShader(b, exe, module_dir, "src/shaders/sky.bento", optimize_shaders);
@@ -129,19 +151,19 @@ fn buildImGui(
         \\#include "cimgui_impl.h"
         \\
     );
-    const translate = b.addTranslateC(.{
-        .root_source_file = bindings_header,
+    const translator: Translator = .init(b.dependency("translate_c", .{}), .{
+        .c_source_file = bindings_header,
         .target = target,
         .optimize = optimize,
     });
-    translate.addIncludePath(cimgui.path(""));
-    translate.addIncludePath(vulkan_headers.path("include"));
-    translate.defineCMacro("CIMGUI_DEFINE_ENUMS_AND_STRUCTS", "1");
-    translate.defineCMacro("CIMGUI_NO_EXPORT", "1");
-    translate.defineCMacro("CIMGUI_USE_SDL3", "1");
-    translate.defineCMacro("CIMGUI_USE_VULKAN", "1");
+    translator.addIncludePath(cimgui.path(""));
+    translator.addIncludePath(vulkan_headers.path("include"));
+    translator.defineCMacro("CIMGUI_DEFINE_ENUMS_AND_STRUCTS", "1");
+    translator.defineCMacro("CIMGUI_NO_EXPORT", "1");
+    translator.defineCMacro("CIMGUI_USE_SDL3", "1");
+    translator.defineCMacro("CIMGUI_USE_VULKAN", "1");
 
-    const module = translate.createModule();
+    const module = translator.mod;
     module.linkLibrary(library);
 
     return module;

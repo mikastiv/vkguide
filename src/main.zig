@@ -11,6 +11,7 @@ const imgui = @import("imgui");
 const math = @import("math.zig");
 const mksv = @import("mksv");
 const material = @import("material.zig");
+const c = @import("c");
 
 const Gfx = @import("Gfx.zig");
 const Window = @import("Window.zig");
@@ -211,7 +212,7 @@ pub fn main(init: std.process.Init) !void {
     const imm: ImmediateContext = try .init(&gfx, gfx.graphics_queue_family_index);
     defer imm.deinit(&gfx);
 
-    const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count, &main_deletion_queue);
+    const imgui_ctx = try ImGui.init(&gfx, window.handle, swapchain.image_format, swapchain.image_count);
     defer imgui_ctx.deinit();
 
     var buffers: std.ArrayList(gpu.Buffer) = .empty;
@@ -718,10 +719,8 @@ fn loadGltf(
     };
 
     const parent_dir = std.fs.path.dirname(filepath) orelse ".";
-    const binary = if (gltf.binary) |binary|
-        binary
-    else
-        try Gltf.loadUri(scratch_allocator, io, parent_dir, gltf.buffers[0].uri.?);
+
+    const gltf_buffers = try gltf.loadBuffers(scratch_allocator, io, parent_dir);
 
     // load samplers
     const base_sampler_index = samplers.items.len;
@@ -750,9 +749,60 @@ fn loadGltf(
     // load images
     const base_images_index = images.items.len;
     try images.ensureTotalCapacity(static_allocator, images.items.len + gltf.images.len);
-    for (gltf.images) |_| {
-        const img = images.items[default_data.white_image];
-        images.appendAssumeCapacity(img);
+    for (gltf.images) |gltf_image| {
+        var image: ?gpu.Image = null;
+        if (gltf_image.uri) |uri| {
+            const img_data = try Gltf.loadUri(scratch_allocator, io, parent_dir, uri);
+            var w: c_int = 0;
+            var h: c_int = 0;
+            const channels = 4;
+            const pixels = c.stbi_load_from_memory(img_data.ptr, @intCast(img_data.len), &w, &h, null, channels);
+            defer c.stbi_image_free(pixels);
+
+            if (pixels != null) {
+                const width: u32 = @intCast(w);
+                const height: u32 = @intCast(h);
+                image = try .initWithData(
+                    gfx,
+                    .r8g8b8a8_unorm,
+                    .{ .width = width, .height = height },
+                    .{ .sampled = true },
+                    false,
+                    imm,
+                    pixels[0 .. width * height * channels],
+                );
+            }
+        } else if (gltf_image.bufferView) |bufferView| {
+            const view = gltf.bufferViews[bufferView];
+            const buffer = gltf_buffers[view.buffer];
+            const img_data = buffer[view.byteOffset..][0..view.byteLength];
+            var w: c_int = 0;
+            var h: c_int = 0;
+            const channels = 4;
+            const pixels = c.stbi_load_from_memory(img_data.ptr, @intCast(img_data.len), &w, &h, null, channels);
+            defer c.stbi_image_free(pixels);
+
+            if (pixels != null) {
+                const width: u32 = @intCast(w);
+                const height: u32 = @intCast(h);
+                image = try .initWithData(
+                    gfx,
+                    .r8g8b8a8_unorm,
+                    .{ .width = width, .height = height },
+                    .{ .sampled = true },
+                    false,
+                    imm,
+                    pixels[0 .. width * height * channels],
+                );
+            }
+        }
+
+        if (image) |img| {
+            try deletion_queue.push(.{ .gpu_image = img });
+            images.appendAssumeCapacity(img);
+        } else {
+            images.appendAssumeCapacity(images.items[default_data.checkerboard_image]);
+        }
     }
 
     // load materials
@@ -815,7 +865,7 @@ fn loadGltf(
                 switch (accessor.componentType) {
                     inline .unsigned_int, .unsigned_short => |component_type| {
                         const T = component_type.zigType();
-                        var it = accessor.iterator(T, &gltf, binary);
+                        var it = accessor.iterator(T, &gltf, gltf_buffers);
                         while (it.next()) |index| {
                             indices.appendAssumeCapacity(base_index + index);
                         }
@@ -828,7 +878,7 @@ fn loadGltf(
             const position_accessor = &gltf.accessors[p.attributes.map.get("POSITION").?];
             const slice = try vertices.addManyAsSlice(scratch_allocator, position_accessor.count);
             {
-                var it = position_accessor.iterator(Vec3, &gltf, binary);
+                var it = position_accessor.iterator(Vec3, &gltf, gltf_buffers);
                 var i: usize = 0;
                 while (it.next()) |position| : (i += 1) {
                     const vertex: gpu.Vertex = .{
@@ -846,7 +896,7 @@ fn loadGltf(
             if (maybe_normals) |normals| {
                 const accessor = &gltf.accessors[normals];
 
-                var it = accessor.iterator(Vec3, &gltf, binary);
+                var it = accessor.iterator(Vec3, &gltf, gltf_buffers);
                 var i: usize = 0;
                 while (it.next()) |normal| : (i += 1) {
                     slice[i].normal = normal;
@@ -858,7 +908,7 @@ fn loadGltf(
             if (maybe_uvs) |uvs| {
                 const accessor = &gltf.accessors[uvs];
 
-                var it = accessor.iterator(Vec2, &gltf, binary);
+                var it = accessor.iterator(Vec2, &gltf, gltf_buffers);
                 var i: usize = 0;
                 while (it.next()) |uv| : (i += 1) {
                     slice[i].uv = uv;
@@ -885,15 +935,15 @@ fn loadGltf(
                         switch (accessor.type) {
                             inline .VEC3, .VEC4 => |accessor_type| {
                                 const Color = [accessor_type.componentCount()]T;
-                                var it = accessor.iterator(Color, &gltf, binary);
+                                var it = accessor.iterator(Color, &gltf, gltf_buffers);
                                 var i: usize = 0;
-                                var c: Vec4 = .{ 0, 0, 0, 1 };
+                                var norm_color: Vec4 = .{ 0, 0, 0, 1 };
                                 while (it.next()) |color| : (i += 1) {
                                     for (0..accessor_type.componentCount()) |j| {
-                                        c[j] = color[j];
+                                        norm_color[j] = color[j];
                                     }
-                                    c = math.vec.div(c, divisor);
-                                    slice[i].color = c;
+                                    norm_color = math.vec.div(norm_color, divisor);
+                                    slice[i].color = norm_color;
                                 }
                             },
                             else => unreachable,

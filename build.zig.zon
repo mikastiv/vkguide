@@ -29,8 +29,16 @@
             .hash = "N-V-__8AAC1ZbAIG2kVq3iPpAWaOlDTQ3MOyOyQQR0o_-9ez",
         },
         .mksv = .{
-            .url = "git+https://codeberg.org/mikastiv/mksv#f19bf4eea4b58558fd93ef64d61d19d7d43b9513",
-            .hash = "mksv-0.0.1-SesxePNxAQC1_1lApaLqDUJNnjiPM09vW4nePLtiCWXY",
+            .url = "git+https://codeberg.org/mikastiv/mksv#62154bfb52053354dbeebe26b46281d5c686a8f2",
+            .hash = "mksv-0.0.1-SesxeLl1AQBNh2qmZb40OGCF3DQYl63unT-4n2RUiuw6",
+        },
+        .translate_c = .{
+            .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
+            .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
+        },
+        .stb = .{
+            .url = "git+https://github.com/nothings/stb#21866938dc8288aec83f31bb02e655a0d3847cd7",
+            .hash = "N-V-__8AABpnVQAfc-_Z1Ukln4Ggju_W0TQP6avvfWaPvOBa",
         },
     },
     .paths = .{
