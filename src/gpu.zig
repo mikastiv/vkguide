@@ -274,6 +274,7 @@ pub const Image = struct {
             buffer: vk.Buffer,
             image: vk.Image,
             extent: vk.Extent2D,
+            mipmapped: bool,
 
             pub fn record(ctx: @This(), cmd: CommandBuffer) void {
                 transitionImage(cmd, ctx.image, .undefined, .general, .{ .color = true });
@@ -302,9 +303,13 @@ pub const Image = struct {
 
                 cmd.copyBufferToImage(ctx.buffer, ctx.image, .general, @ptrCast(&copy_region));
 
-                transitionImage(cmd, ctx.image, .general, .general, .{ .color = true });
+                if (ctx.mipmapped) {
+                    generateMipMaps(cmd, ctx.image, ctx.extent);
+                } else {
+                    transitionImage(cmd, ctx.image, .general, .general, .{ .color = true });
+                }
             }
-        } = .{ .buffer = staging.handle, .image = image.handle, .extent = extent };
+        } = .{ .buffer = staging.handle, .image = image.handle, .extent = extent, .mipmapped = mipmapped };
 
         try imm.submit(gfx, ctx);
 
@@ -392,6 +397,85 @@ pub fn copyImageToImage(
     };
 
     cmd.blitImage2(&blit_info);
+}
+
+fn generateMipMaps(cmd: CommandBuffer, image: vk.Image, extent: vk.Extent2D) void {
+    const mip_levels = std.math.log2_int(u32, @max(extent.width, extent.height));
+
+    var image_size = extent;
+    for (0..mip_levels) |mip| {
+        const half_size: vk.Extent2D = .{
+            .width = image_size.width / 2,
+            .height = image_size.height / 2,
+        };
+
+        const image_barrier: vk.ImageMemoryBarrier2 = .{
+            .src_stage_mask = .{ .all_commands = true },
+            .src_access_mask = .{ .memory_write = true },
+            .dst_stage_mask = .{ .all_commands = true },
+            .dst_access_mask = .{ .memory_write = true, .memory_read = true },
+            .old_layout = .general,
+            .new_layout = .general,
+            .src_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
+            .dst_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
+            .image = image,
+            .subresource_range = .{
+                .aspect_mask = .{ .color = true },
+                .base_mip_level = @intCast(mip),
+                .level_count = 1,
+                .base_array_layer = 0,
+                .layer_count = vk.REMAINING_ARRAY_LAYERS,
+            },
+        };
+
+        const dep_info: vk.DependencyInfo = .{
+            .image_memory_barrier_count = 1,
+            .p_image_memory_barriers = @ptrCast(&image_barrier),
+        };
+
+        cmd.pipelineBarrier2(&dep_info);
+
+        if (mip < mip_levels - 1) {
+            const blit_region: vk.ImageBlit2 = .{
+                .src_offsets = .{
+                    .{ .x = 0, .y = 0, .z = 0 },
+                    .{ .x = @intCast(image_size.width), .y = @intCast(image_size.width), .z = 1 },
+                },
+                .src_subresource = .{
+                    .aspect_mask = .{ .color = true },
+                    .base_array_layer = 0,
+                    .layer_count = 1,
+                    .mip_level = @intCast(mip),
+                },
+                .dst_offsets = .{
+                    .{ .x = 0, .y = 0, .z = 0 },
+                    .{ .x = @intCast(half_size.width), .y = @intCast(half_size.width), .z = 1 },
+                },
+                .dst_subresource = .{
+                    .aspect_mask = .{ .color = true },
+                    .base_array_layer = 0,
+                    .layer_count = 1,
+                    .mip_level = @intCast(mip + 1),
+                },
+            };
+
+            const blit_info: vk.BlitImageInfo2 = .{
+                .src_image = image,
+                .src_image_layout = .general,
+                .dst_image = image,
+                .dst_image_layout = .general,
+                .region_count = 1,
+                .p_regions = @ptrCast(&blit_region),
+                .filter = .linear,
+            };
+
+            cmd.blitImage2(&blit_info);
+        }
+
+        image_size = half_size;
+    }
+
+    transitionImage(cmd, image, .general, .general, .{ .color = true });
 }
 
 pub const DescriptorHeap = struct {
@@ -777,14 +861,4 @@ pub fn createGraphicsShaders(
     assert(result == .success);
 
     return shaders;
-}
-
-fn createShaderModule(gfx: *const Gfx, bytecode: []align(4) const u8) !vk.ShaderModule {
-    const create_info = vk.ShaderModuleCreateInfo{
-        .code_size = bytecode.len,
-        .p_code = std.mem.bytesAsSlice(u32, bytecode).ptr,
-    };
-
-    const module = try gfx.device.createShaderModule(&create_info, null);
-    return module;
 }

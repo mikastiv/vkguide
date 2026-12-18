@@ -750,11 +750,7 @@ fn drawImGui(cmd: CommandBuffer, image_view: vk.ImageView, extent: vk.Extent2D) 
 }
 
 fn lessThanMaterial(_: void, a: RenderObject, b: RenderObject) bool {
-    if (a.material.id == b.material.id) {
-        return @backingInt(a.index_buffer) < @backingInt(b.index_buffer);
-    } else {
-        return a.material.id < b.material.id;
-    }
+    return a.material.id < b.material.id;
 }
 
 fn extractFilter(filter: Gltf.Sampler.Filter) vk.Filter {
@@ -870,7 +866,7 @@ fn loadGltf(
                     .r8g8b8a8_unorm,
                     .{ .width = width, .height = height },
                     .{ .sampled = true },
-                    false,
+                    true,
                     imm,
                     pixels[0 .. width * height * channels],
                 );
