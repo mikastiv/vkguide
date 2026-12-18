@@ -5,7 +5,7 @@ const gpu = @import("gpu.zig");
 const assert = std.debug.assert;
 
 const shader_mesh_vert align(4) = @embedFile("shader.mesh.vert").*;
-const shader_mesh_frag align(4) = @embedFile("shader.mesh.frag").*;
+const shader_mesh_frag align(4) = @embedFile("shader.mesh_pbr.frag").*;
 
 const Gfx = @import("Gfx.zig");
 const DeletionQueue = @import("DeletionQueue.zig");

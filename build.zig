@@ -104,6 +104,7 @@ pub fn build(b: *std.Build) void {
     addBentoShader(b, exe, module_dir, "src/shaders/tex_image.frag.bento", optimize_shaders);
     addBentoShader(b, exe, module_dir, "src/shaders/mesh.vert.bento", optimize_shaders);
     addBentoShader(b, exe, module_dir, "src/shaders/mesh.frag.bento", optimize_shaders);
+    addBentoShader(b, exe, module_dir, "src/shaders/mesh_pbr.frag.bento", optimize_shaders);
 }
 
 fn buildImGui(

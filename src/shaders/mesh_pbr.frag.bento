@@ -1,0 +1,80 @@
+import std;
+import input;
+
+struct Input {
+	[[immediate(0)]] push: input::PushConstants,
+	[[constant(0)]] scene_data: [array;2]input::SceneData,
+	[[constant(1), heap]] textures: [array;_][texture;2]f32,
+	[[constant(2), heap]] samplers: [array;_]sampler,
+	[[storage(0)]] materials: [array;_]input::GltfMaterialData,
+	[[location(0)]] normal: f32x3,
+	[[location(1)]] color: f32x3,
+	[[location(2)]] uv: f32x2,
+}
+
+struct Output {
+	[[color(0)]] rgba: f32x4,
+}
+
+struct ShCoefficients {
+	l00: f32x3,
+	l1m1: f32x3,
+	l10: f32x3,
+	l11: f32x3,
+	l2m2: f32x3,
+	l2m1: f32x3,
+	l20: f32x3,
+	l21: f32x3,
+	l22: f32x3,
+}
+
+fn calculateIrradiance(normal: f32x3) -> f32 {
+	const c: ShCoefficients = {
+		f32x3{  0.3623915,  0.2624130,  0.2326261 },
+		f32x3{  0.1759131,  0.1436266,  0.1260569 },
+		f32x3{ -0.0247311, -0.0101254, -0.0010745 },
+		f32x3{  0.0346500,  0.0223184,  0.0101350 },
+		f32x3{  0.0198140,  0.0144073,  0.0043987 },
+		f32x3{ -0.0469596, -0.0254485, -0.0117786 },
+		f32x3{ -0.0898667, -0.0760911, -0.0740964 },
+		f32x3{  0.0050194,  0.0038841,  0.0001374 },
+		f32x3{ -0.0818750, -0.0321501,  0.0033399 },
+	};
+
+	const c1 = 0.429043;
+	const c2 = 0.511664;
+	const c3 = 0.743125;
+	const c4 = 0.886227;
+	const c5 = 0.247708;
+
+	return (c1 * c.l22 * (normal.x * normal.x - normal.y * normal.y) +
+			c3 * c.l20 * normal.z * normal.z +
+			c4 * c.l00 -
+			c5 * c.l20 +
+			2.0 * c1 * c.l2m2 * normal.x * normal.y +
+			2.0 * c1 * c.l21  * normal.x * normal.z +
+			2.0 * c1 * c.l2m1 * normal.y * normal.z +
+			2.0 * c2 * c.l11  * normal.x +
+			2.0 * c2 * c.l1m1 * normal.y +
+			2.0 * c2 * c.l10  * normal.z).x;
+}
+
+[[stage(.Fragment)]]
+fn main(input: Input) -> Output {
+	let scene_data = input.scene_data[input.push.frame_index];
+	let sun_dir = std::normalize(scene_data.sunlight_direction.xyz);
+	let normal = std::normalize(input.normal);
+
+	let light_value = std::max(std::dot(normal, f32x3{ 0.3, 1.0, 0.3 }), 0.1);
+	let irradiance = calculateIrradiance(normal);
+
+	let material_index = input.push.material_index;
+	let texture = input.textures[input.materials[material_index].color_image_index];
+	let filter = input.samplers[input.materials[material_index].color_sampler_index];
+	let sampled: [sampled;2]f32 = { texture, filter };
+
+
+	let color = input.color * sampled.sample(input.uv).xyz;
+
+	return { (color * light_value + color * irradiance * 0.2).xyz1 };
+}
