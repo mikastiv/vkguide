@@ -77,6 +77,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "c", .module = translator.mod },
             },
         }),
+        .use_llvm = true,
     });
     exe.root_module.linkLibrary(stb_image);
 

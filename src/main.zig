@@ -809,7 +809,8 @@ fn loadGltf(
         return err;
     };
 
-    const parent_dir = std.fs.path.dirname(filepath) orelse ".";
+    const parent_dir = try std.Io.Dir.cwd().openDir(io, std.fs.path.dirname(filepath) orelse ".", .{});
+    defer parent_dir.close(io);
 
     const gltf_buffers = try gltf.loadBuffers(scratch_allocator, io, parent_dir);
 
