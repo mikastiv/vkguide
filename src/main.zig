@@ -331,6 +331,9 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    log.info("watermark: {Bi:.0}", .{scratch_arena.committed});
+    log.info("offset: {Bi:.0}", .{scratch_arena.offset});
+
     scratch_arena.reset(0);
     // try scratch_arena.releaseMemory(0);
 
@@ -439,7 +442,8 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
         }
 
-        // TODO: sort by materials
+        // material sort
+        std.sort.pdq(gpu.RenderObject, main_draw_ctx.opaque_surfaces.items, {}, lessThanMaterial);
 
         imgui.ImGui_ImplVulkan_NewFrame();
         imgui.ImGui_ImplSDL3_NewFrame();
@@ -743,6 +747,14 @@ fn drawImGui(cmd: CommandBuffer, image_view: vk.ImageView, extent: vk.Extent2D) 
     imgui.ImGui_ImplVulkan_RenderDrawData(imgui.igGetDrawData(), @ptrCast(cmd.handle), null);
 
     cmd.endRendering();
+}
+
+fn lessThanMaterial(_: void, a: RenderObject, b: RenderObject) bool {
+    if (a.material.id == b.material.id) {
+        return @backingInt(a.index_buffer) < @backingInt(b.index_buffer);
+    } else {
+        return a.material.id < b.material.id;
+    }
 }
 
 fn extractFilter(filter: Gltf.Sampler.Filter) vk.Filter {

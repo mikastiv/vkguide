@@ -99,11 +99,11 @@
         "zig-flake": "zig-flake"
       },
       "locked": {
-        "lastModified": 1796667596,
-        "narHash": "sha256-YS6rtHwJ1KwnybaC479IDcLWLCfKDAQs5C2vfxDhqvs=",
+        "lastModified": 1797546370,
+        "narHash": "sha256-UBHx+0/sLRL6qMI5NXuX6XR0+7nObDIOhupxbqwYIhE=",
         "owner": "mikastiv",
         "repo": "shokado-zig",
-        "rev": "182df0312dbb74bd619c4826cf46e97873284178",
+        "rev": "0ec6de61b28d8080abeaf4676c99b5c610e1bda6",
         "type": "github"
       },
       "original": {
@@ -120,11 +120,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796277058,
-        "narHash": "sha256-m3KvJd09laWJw5hzPP0W0k6biOMtGeRpmRjJNiZjBA0=",
+        "lastModified": 1796787584,
+        "narHash": "sha256-rhTwVv+C0qSaDLzIS1J+pHBOUQUpx9GwMQAhrbkoMfs=",
         "owner": "mikastiv",
         "repo": "zig-flake",
-        "rev": "ca9367bff0cd9cc5706b6511c8d5da91ec7027ef",
+        "rev": "283561d8a43a7bb84fdab514b1b0b07d5a823967",
         "type": "github"
       },
       "original": {
