@@ -819,13 +819,16 @@ fn loadGltf(
     try samplers.ensureTotalCapacity(static_allocator, samplers.items.len + gltf.samplers.len);
     for (gltf.samplers) |sampler| {
         const sampler_info: vk.SamplerCreateInfo = .{
-            .max_lod = vk.LOD_CLAMP_NONE,
+            .max_lod = switch (sampler.minFilter orelse .linear_mipmap_linear) {
+                .linear, .nearest => 0,
+                else => vk.LOD_CLAMP_NONE,
+            },
             .min_lod = 0,
             .mag_filter = extractFilter(sampler.magFilter orelse .nearest),
             .min_filter = extractFilter(sampler.minFilter orelse .nearest),
             .mipmap_mode = extractMipMapMode(sampler.minFilter orelse .nearest),
-            .address_mode_u = extractAddressMode(sampler.wrapS),
-            .address_mode_v = extractAddressMode(sampler.wrapT),
+            .address_mode_u = .clamp_to_edge,
+            .address_mode_v = .clamp_to_edge,
             .address_mode_w = .repeat,
             .mip_lod_bias = 0,
             .anisotropy_enable = .false,
@@ -908,10 +911,10 @@ fn loadGltf(
             mat_resources.metal_rough_factors[1] = pbr.roughnessFactor;
             if (pbr.baseColorTexture) |tex_info| {
                 const texture = gltf.textures[tex_info.index];
-                const img = texture.source orelse default_data.checkerboard_image;
-                const sampler = texture.sampler orelse default_data.nearest_sampler;
-                mat_resources.color_image_index = @intCast(base_images_index + img);
-                mat_resources.color_sampler_index = @intCast(base_sampler_index + sampler);
+                const img = if (texture.source) |src| base_images_index + src else default_data.checkerboard_image;
+                const sampler = if (texture.sampler) |sampler| base_sampler_index + sampler else default_data.nearest_sampler;
+                mat_resources.color_image_index = @intCast(img);
+                mat_resources.color_sampler_index = @intCast(sampler);
             }
         }
         material_resources.appendAssumeCapacity(mat_resources);
